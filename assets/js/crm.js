@@ -176,7 +176,7 @@ function _crmFromAppointment(a) {
   const jours = _crmJoursDepuis(date);
   // Planifié et à venir → à faire. Planifié et passé récemment → à débriefer.
   let bucket = "done";
-  if (a.status === "scheduled" && jours !== null && jours >= -CRM_DEBRIEF_JOURS) bucket = "todo";
+  if (a.status === "scheduled") bucket = "todo";
   if (a.status === "cancelled") bucket = "done";
   return _crmItem({
     id: "appt:" + a.id,
@@ -222,12 +222,12 @@ function _crmFromTask(t) {
 
 // ── Legacy (lecture seule) — tout va dans « Fait » ────────────
 function _crmFromLegacyAction(a) {
-  const nom = (a.jobs && a.jobs.company) || "";
+  const nom = a._linkedCompany || (a.jobs && a.jobs.company) || "";
   const t   = (a.jobs && a.jobs.title) || "";
   const map = { applied: "candidature", followup: "appel_sortant", interview: "entretien",
                 rejected: "email_recu", offer: "email_recu", acknowledged: "email_recu" };
   return _crmItem({
-    id: "la:" + a.id, src: "legacy-action", kind: "echange", bucket: "done",
+    id: "la:" + a.id, src: "legacy-action", kind: ["todo", "in_progress"].includes(a.action_status) ? "action" : "echange", bucket: ["todo", "in_progress"].includes(a.action_status) ? "todo" : "done",
     date: _crmDate(a.action_date) || _crmDate(a.created_at),
     dossier: _crmKeyDossier(null, nom), company: nom,
     canal: map[a.action_type] || "autre",
@@ -281,6 +281,36 @@ function _crmFromLegacyJournal(j) {
   });
 }
 
+// E-mails indexés du compte connecté : association par coordonnées vérifiées.
+// Aucun rapprochement flou par sujet, nom voisin ou domaine de plateforme.
+function _crmEmailItems(rows, companies, contacts, visits) {
+  const exact = new Map(), domains = new Map();
+  const domain = value => String(value || "").toLowerCase().trim().split("@")[1] || "";
+  const generic = /^(gmail\.com|googlemail\.com|outlook\.(com|fr)|hotmail\.(com|fr)|live\.(com|fr)|yahoo\.(com|fr)|orange\.fr|free\.fr|laposte\.net|indeed\.com|linkedin\.com|hellowork\.com|francetravail\.fr)$/;
+  const add = (map, key, cid) => { if (!key || !cid) return; if (!map.has(key)) map.set(key, new Set()); map.get(key).add(cid); };
+  const names = new Map();
+  companies.forEach(c => { const n = _crmNorm(c.name); names.set(n, names.has(n) ? null : c.id); });
+  const address = (email, cid) => { email = String(email || "").toLowerCase().trim(); add(exact, email, cid); const d = domain(email); if (d && !generic.test(d)) add(domains, d, cid); };
+  companies.forEach(c => address(c.email, c.id));
+  contacts.forEach(c => address(c.email, c.company_id));
+  visits.forEach(v => address(v.email, names.get(_crmNorm(v.company_name))));
+  const seen = new Set(), out = [];
+  rows.forEach(e => {
+    if (!e.gmail_id || seen.has(e.gmail_id) || !["convocation", "candidature_envoyee", "reponse_positive", "refus", "relance"].includes(e.category)) return;
+    const email = String(e.sender_email || "").toLowerCase().trim();
+    const ids = exact.get(email) || domains.get(domain(email));
+    if (!ids || ids.size !== 1) return;
+    const cid = Array.from(ids)[0], company = companies.find(c => c.id === cid);
+    if (!company) return;
+    seen.add(e.gmail_id);
+    out.push(_crmItem({id: "mail:" + e.gmail_id, src: "job-email", legacy: true,
+      date: _crmDate(e.received_at), companyId: cid, company: company.name,
+      dossier: "c:" + cid, canal: "email_recu", titre: e.subject || "E-mail emploi",
+      resume: [e.sender_name, e.sender_email, e.category].filter(Boolean).join(" · "), raw: e}));
+  });
+  return out;
+}
+
 // ── Chargement unique ─────────────────────────────────────────
 async function crmLoad(userId, force = false) {
   if (window._crm && window._crm.userId === userId && !force) return window._crm;
@@ -296,6 +326,14 @@ async function crmLoad(userId, force = false) {
     crmGetLegacyJournal(userId).catch(() => []),
   ]);
 
+  // Résolution des liens existants uniquement, sans écriture ni jointure hors compte.
+  const appsById = new Map(lApps.map(a => [a.id, a]));
+  const visitsById = new Map(lVisits.map(v => [v.id, v]));
+  lActions.forEach(a => {
+    const ap = appsById.get(a.application_id), v = visitsById.get(a.visit_id);
+    const names = [a.jobs && a.jobs.company, ap && ap.jobs && ap.jobs.company, v && v.company_name].filter(Boolean);
+    if (new Set(names.map(_crmNorm)).size === 1) a._linkedCompany = names[0];
+  });
   const items = []
     .concat(appts.map(_crmFromAppointment))
     .concat(tasks.map(_crmFromTask))
@@ -309,6 +347,12 @@ async function crmLoad(userId, force = false) {
     loadedAt: new Date(),
     dossiers: [], dossierByKey: new Map(), itemById: new Map(),
   };
+  // Le helper existant utilise le client authentifié, user_id et la pagination.
+  // Un échec est visible et ne fait pas disparaître le reste du dossier.
+  try {
+    const emails = await getJobEmails(userId);
+    window._crm.items.push(..._crmEmailItems(emails, companies, contacts, lVisits));
+  } catch (_) { window._crm.emailError = true; }
   _crmBuildDossiers();
   return window._crm;
 }
@@ -328,10 +372,22 @@ function _crmBuildDossiers() {
 
   // Index nom normalisé → id d'entreprise, pour rattacher l'historique importé.
   const parNom = new Map();
-  S.companies.forEach(c => { const k = _crmNorm(c.name); if (k && !parNom.has(k)) parNom.set(k, c.id); });
+  S.companies.forEach(c => { const k = _crmNorm(c.name); if (k) parNom.set(k, parNom.has(k) ? null : c.id); });
 
   S.itemById = new Map();
   S.items.forEach(it => {
+    // Une copie sans lien doit donner un nom exact et unique après le séparateur.
+    if (!it.companyId && !it.company && it.src === "appt") {
+      const suffix = (it.titre.split(" · ").slice(1).join(" · ") || "").trim();
+      const cid = parNom.get(_crmNorm(suffix));
+      if (cid) { it.company = S.companies.find(c => c.id === cid).name; }
+      // Autre preuve : date et notes intégrales identiques à un seul dossier legacy.
+      const matches = S.items.filter(x => x.legacy && x.company && x.date && it.date
+        && x.date.toISOString().slice(0, 10) === it.date.toISOString().slice(0, 10)
+        && x.raw.notes && it.raw.notes && x.raw.notes.trim() === it.raw.notes.trim());
+      const names = new Set(matches.map(x => _crmNorm(x.company)));
+      if (!it.company && names.size === 1) it.company = matches[0].company;
+    }
     if (!it.companyId && it.company) {
       const cid = parNom.get(_crmNorm(it.company));
       if (cid) { it.companyId = cid; it.dossier = "c:" + cid; }
@@ -348,6 +404,21 @@ function _crmBuildDossiers() {
     d.items.push(it);
   });
 
+  // Fusion visuelle prudente : même dossier, jour et note intégrale non vide.
+  // Les sources restent accessibles dans les détails et ne sont jamais supprimées.
+  map.forEach(d => {
+    const visible = [];
+    d.items.forEach(it => {
+      const note = it.raw && it.raw.notes;
+      const twin = note && it.date && visible.find(x => x.src !== it.src && x.date
+        && x.date.toISOString().slice(0,10) === it.date.toISOString().slice(0,10)
+        && x.raw && x.raw.notes && x.raw.notes.trim() === note.trim()
+        && (x.legacy || it.legacy));
+      if (twin) { (twin.copies || (twin.copies = [])).push(it); if (it.bucket === "todo") twin.bucket = "todo"; }
+      else visible.push(it);
+    });
+    d.items = visible;
+  });
   const now = Date.now();
   map.forEach(d => {
     d.items.sort((a, b) => (b.date ? b.date.getTime() : 0) - (a.date ? a.date.getTime() : 0));
@@ -1473,6 +1544,11 @@ function crmOpenDossier(key) {
         </div>
       </div>
 
+      ${d.prochaine ? `<div class="crm-panel-next">
+          ➡️ Prochaine action : <strong>${_crmEsc(d.prochaine.titre)}</strong>
+          — ${_crmJour(d.prochaine.date)} <span class="crm-row-rel">${_crmIlYA(d.prochaine.date)}</span>
+        </div>` : `<div class="crm-panel-next vide">⚠️ Rien de prévu sur ce dossier</div>`}
+
       <div class="crm-panel-contacts">
         ${contacts.map(c => `<div class="crm-contact">
             <strong>${_crmEsc(c.full_name || "Contact")}</strong>
@@ -1495,13 +1571,11 @@ function crmOpenDossier(key) {
 
       ${_simpleBlocStatut(d)}
 
-      ${d.prochaine ? `<div class="crm-panel-next">
-          ➡️ Prochaine action : <strong>${_crmEsc(d.prochaine.titre)}</strong>
-          — ${_crmJour(d.prochaine.date)} <span class="crm-row-rel">${_crmIlYA(d.prochaine.date)}</span>
-        </div>` : `<div class="crm-panel-next vide">⚠️ Rien de prévu sur ce dossier</div>`}
+
 
       <div class="crm-panel-fil">
-        <div class="crm-panel-fil-titre">Tout l'historique (${fil.length})</div>
+        ${S.emailError ? `<p role="status">Les e-mails n’ont pas pu être chargés. Réessayez en actualisant.</p>` : ""}
+        <div class="crm-panel-fil-titre">Historique chronologique (${fil.length}) · récent → ancien</div>
         ${fil.length ? fil.map(_crmFilItem).join("") : `<p class="crm-muted">Aucun échange enregistré.</p>`}
       </div>
     </div>`;
@@ -1529,11 +1603,12 @@ function _crmFilItem(it) {
       <div class="crm-fil-titre">${c.emoji} ${_crmEsc(it.titre)}
         ${_crmBtnEdit(it, false)}
         ${it.qui ? `<span class="crm-tag">👤 ${_crmEsc(it.qui)}</span>` : ""}
-        ${todo ? `<span class="crm-tag warn">à faire</span>` : ""}
+        ${todo ? `<span class="crm-tag warn">${it.date && it.date < new Date() ? "à faire · en retard" : "à faire"}</span>` : ""}
         ${res ? `<span class="crm-tag" style="color:${res.color}">${res.emoji} ${res.label}</span>` : ""}
-        ${it.legacy ? `<span class="crm-tag old">ancien</span>` : ""}
+        ${it.legacy ? `<span class="crm-tag old">${it.src === "job-email" ? "e-mail indexé · lecture seule" : "ancien"}</span>` : ""}
       </div>
-      ${it.resume ? `<div class="crm-fil-note">${_crmEsc(it.resume)}</div>` : ""}
+      ${(it.raw && (it.raw.notes || it.raw.visit_notes)) || it.resume ? `<div class="crm-fil-note" style="white-space:pre-wrap;overflow-wrap:anywhere">${_crmEsc([it.raw && (it.raw.notes || it.raw.visit_notes), it.raw && it.raw.next_step].filter(Boolean).join("\n\n") || it.resume)}</div>` : ""}
+      ${it.copies ? `<details><summary>${it.copies.length} copie(s) associée(s) — détails conservés</summary>${it.copies.map(x => `<p>${_crmEsc(x.titre)} · ${_crmEsc(x.statut)}<br>${_crmEsc(x.raw && (x.raw.notes || x.raw.visit_notes) || x.resume)}</p>`).join("")}</details>` : ""}
       ${it.url ? `<a class="crm-fil-lien" href="${_crmEsc(it.url)}" target="_blank" rel="noopener">🔗 Voir l'offre</a>` : ""}
     </div>
   </div>`;
@@ -2375,7 +2450,7 @@ function _simpleRenderAujourdhui() {
         ${plus(todo.length, "Voir les {n} autres", "window._crmTab='todo';navigate('suivi')")}
       </section>
       <section class="kd-col">
-        <h3>🔄 En cours <span class="kd-n">${enCours.length}</span></h3>
+        <h3>🔄 En cours <span class="kd-n">${enCours.length}</span></h3><button class="btn btn-ghost btn-sm" onclick="navigate('entreprises')">🔎 Rechercher une entreprise, même ancienne</button>
         ${enCours.length ? enCours.slice(0, MAX).map(ligneDossier).join("") : `<p class="crm-muted">Aucun dossier en cours.</p>`}
         ${plus(enCours.length, "Voir les {n} autres", "navigate('entreprises')")}
       </section>
@@ -2480,15 +2555,16 @@ function _simpleRenderEntreprises() {
   // Rien en cours : on montre toutes les entreprises plutôt qu'une page vide.
   if (!nbVivants && window._entFiltre === "vivant") window._entFiltre = "all";
   const q = _crmNorm(window._entQuery);
-  const liste = reels.filter(d => (window._entFiltre === "all" || d.vivant) && (!q || d.recherche.includes(q)))
+  const liste = reels.filter(d => (q || window._entFiltre === "all" || d.vivant) && (!q || d.recherche.includes(q)))
     .sort((a, b) => (b.vivant - a.vivant)
       || ((b.dernier && b.dernier.date ? b.dernier.date.getTime() : 0) - (a.dernier && a.dernier.date ? a.dernier.date.getTime() : 0)));
   root.innerHTML = `
     <div class="kd-barre">
       <input id="kd-ent-q" class="crm-search" type="search" autocomplete="off"
-             placeholder="🔎 Nom, commune, un mot de l'historique…" value="${_crmEsc(window._entQuery)}"
+             aria-label="Rechercher dans toutes les entreprises" placeholder="🔎 Toutes les entreprises : nom, commune, historique…" value="${_crmEsc(window._entQuery)}"
              oninput="entSetQuery(this.value)">
     </div>
+    <p class="crm-muted">La recherche porte sur toutes les entreprises, même les dossiers anciens.</p>
     <div class="crm-filtres">
       <button class="crm-pill ${window._entFiltre === "vivant" ? "on" : ""}" onclick="entSetFiltre('vivant')">🔄 En cours (${nbVivants})</button>
       <button class="crm-pill ${window._entFiltre === "all" ? "on" : ""}" onclick="entSetFiltre('all')">Toutes (${reels.length})</button>
