@@ -1,0 +1,2654 @@
+/* ================================================================
+   CRM SIMPLE — Knockin ever Door (v1.18)
+   ----------------------------------------------------------------
+   Un seul écran, trois onglets qui répondent aux trois questions :
+     📌 À faire   → ce que je dois faire
+     🔄 En cours  → ce que je fais (dossiers vivants)
+     ✅ Fait      → ce que j'ai fait (journal complet, tous canaux)
+
+   Principes :
+   - Aucune migration : on lit companies / appointments / tasks / contacts
+     et l'historique legacy (actions, applications, prospecting_visits, journal).
+   - Tout est chargé UNE fois puis filtré/trié EN MÉMOIRE → réponse instantanée.
+   - Deux formulaires seulement : « + Échange » et « + Action à faire ».
+
+   Dépendances externes (pages.js) : showModal, closeModal, showToast,
+   _syncPushAppt, _syncPushTask, _syncDeleteAppt (synchro Google inchangée).
+   ================================================================ */
+
+// ── Canaux d'échange ──────────────────────────────────────────
+// Clé = appointments.appt_type. Le formulaire n'en expose que 5.
+const CRM_CANAL = {
+  appel_sortant:  { emoji: "📞", label: "Appel",       court: "Appel" },
+  appel_entrant:  { emoji: "📞", label: "Appel reçu",  court: "Appel" },
+  email_envoye:   { emoji: "✉️", label: "Email",       court: "Email" },
+  email_recu:     { emoji: "✉️", label: "Email reçu",  court: "Email" },
+  entretien:      { emoji: "🤝", label: "Rendez-vous", court: "RDV" },
+  visite_terrain: { emoji: "🚪", label: "Visite",      court: "Visite" },
+  salon:          { emoji: "🎪", label: "Salon",       court: "Salon" },
+  candidature:    { emoji: "📨", label: "Candidature", court: "Candidature" },
+  autre:          { emoji: "•",  label: "Échange",     court: "Échange" },
+};
+
+// Les 5 choix du formulaire « + Échange » → appt_type + channel.
+const CRM_ECHANGE_CHOIX = [
+  { key: "appel_sortant",  emoji: "📞", label: "Téléphone",   channel: "telephone" },
+  { key: "email_envoye",   emoji: "✉️", label: "Email",       channel: "email" },
+  { key: "entretien",      emoji: "🤝", label: "Rendez-vous", channel: "en_personne" },
+  { key: "visite_terrain", emoji: "🚪", label: "Visite",      channel: "en_personne" },
+  { key: "candidature",    emoji: "📨", label: "Candidature", channel: "site_web" },
+];
+
+const CRM_RESULTAT = {
+  positif:    { emoji: "✅", label: "Positif",   color: "var(--green)" },
+  en_attente: { emoji: "⏳", label: "En attente", color: "var(--orange)" },
+  negatif:    { emoji: "❌", label: "Négatif",   color: "var(--red)" },
+  info:       { emoji: "ℹ️", label: "Info",      color: "var(--gray)" },
+};
+
+// Types d'échange qui remontent dans Google Calendar (aligné sur pages.js).
+const CRM_SYNC_TYPES = ["entretien", "appel_sortant", "appel_entrant", "visite_terrain", "salon"];
+
+// ── État global ───────────────────────────────────────────────
+window._crm      = null;         // cache de données normalisées
+window._crmTab   = "todo";       // todo | now | done
+window._crmQuery = "";           // recherche libre
+window._crmSel   = new Set();    // sélection en masse (ids d'items)
+window._crmUser  = null;
+
+// ── Utilitaires ───────────────────────────────────────────────
+function _crmEsc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+function _crmDate(v) {
+  if (!v) return null;
+  const d = new Date(v);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+function _crmJour(d) {
+  if (!d) return "—";
+  return d.toLocaleDateString("fr-FR", { day: "numeric", month: "short", year: "numeric" });
+}
+
+function _crmJourCourt(d) {
+  if (!d) return "—";
+  const now = new Date();
+  const opts = d.getFullYear() === now.getFullYear()
+    ? { day: "numeric", month: "short" }
+    : { day: "numeric", month: "short", year: "2-digit" };
+  return d.toLocaleDateString("fr-FR", opts);
+}
+
+function _crmHeure(d) {
+  if (!d) return "";
+  if (d.getHours() === 0 && d.getMinutes() === 0) return "";
+  return d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+}
+
+// Nombre de jours entiers entre aujourd'hui et d (négatif = passé).
+function _crmJoursDepuis(d) {
+  if (!d) return null;
+  const a = new Date(); a.setHours(0, 0, 0, 0);
+  const b = new Date(d); b.setHours(0, 0, 0, 0);
+  return Math.round((b - a) / 86400000);
+}
+
+function _crmIlYA(d) {
+  const j = _crmJoursDepuis(d);
+  if (j === null) return "";
+  if (j === 0)  return "aujourd'hui";
+  if (j === -1) return "hier";
+  if (j === 1)  return "demain";
+  if (j < 0)    return "il y a " + (-j) + " j";
+  return "dans " + j + " j";
+}
+
+function _crmNorm(s) {
+  return String(s || "").toLowerCase()
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+}
+
+// Résumé d'une note sur une ligne.
+function _crmResume(txt, max = 140) {
+  const t = String(txt || "").replace(/\s+/g, " ").trim();
+  return t.length > max ? t.slice(0, max - 1) + "…" : t;
+}
+
+function _crmDateInput(d) {
+  const x = d || new Date();
+  const p = n => String(n).padStart(2, "0");
+  return x.getFullYear() + "-" + p(x.getMonth() + 1) + "-" + p(x.getDate());
+}
+
+function _crmPlusJours(n) {
+  const d = new Date();
+  d.setHours(9, 0, 0, 0);
+  d.setDate(d.getDate() + n);
+  return d;
+}
+
+// ================================================================
+// CHARGEMENT + NORMALISATION
+// ================================================================
+// Tout converge vers un seul type d'objet :
+//   { id, src, kind, bucket, date, dossier, company, companyId,
+//     canal, titre, resume, resultat, statut, url, legacy, raw }
+// kind   : "echange" (ça s'est passé) | "action" (c'est à faire)
+// bucket : "todo" (onglet À faire) | "done" (onglet Fait)
+
+// Un RDV planifié mais passé depuis plus de N jours n'encombre plus « À faire ».
+const CRM_DEBRIEF_JOURS = 14;
+// Un dossier est « vivant » si un échange y a eu lieu dans les N derniers jours.
+const CRM_VIVANT_JOURS = 60;
+// Pseudo-dossier fourre-tout pour les items sans entreprise identifiée.
+const CRM_SANS_DOSSIER = "n:(sans entreprise)";
+
+// Un dossier réel = une entreprise nommée (le fourre-tout ne compte pas).
+function _crmDossierReel(d) {
+  return !!(d && d.key !== CRM_SANS_DOSSIER && _crmNorm(d.nom));
+}
+
+function _crmKeyDossier(companyId, nom) {
+  if (companyId) return "c:" + companyId;
+  const n = _crmNorm(nom);
+  return n ? "n:" + n : "";
+}
+
+function _crmItem(o) {
+  return Object.assign({
+    id: "", src: "", kind: "echange", bucket: "done", date: null,
+    dossier: "", company: "", companyId: null, canal: "autre",
+    titre: "", resume: "", resultat: null, statut: "", url: "", qui: "",
+    legacy: false, raw: null,
+  }, o);
+}
+
+// ── appointments : tout échange, tous canaux ──────────────────
+function _crmFromAppointment(a) {
+  const nom   = (a.companies && a.companies.name) || "";
+  const qui   = (a.appointment_contacts || [])
+    .map(ac => ac.contacts && ac.contacts.full_name).filter(Boolean).join(", ");
+  const date  = _crmDate(a.scheduled_at) || _crmDate(a.created_at);
+  const jours = _crmJoursDepuis(date);
+  // Planifié et à venir → à faire. Planifié et passé récemment → à débriefer.
+  let bucket = "done";
+  if (a.status === "scheduled" && jours !== null && jours >= -CRM_DEBRIEF_JOURS) bucket = "todo";
+  if (a.status === "cancelled") bucket = "done";
+  return _crmItem({
+    id: "appt:" + a.id,
+    src: "appt",
+    kind: bucket === "todo" ? "action" : "echange",
+    bucket,
+    date,
+    dossier: _crmKeyDossier(a.company_id, nom),
+    company: nom,
+    companyId: a.company_id || null,
+    canal: CRM_CANAL[a.appt_type] ? a.appt_type : "autre",
+    titre: a.title || (CRM_CANAL[a.appt_type] || CRM_CANAL.autre).label,
+    resume: _crmResume(a.notes || a.next_step || ""),
+    resultat: a.result || null,
+    statut: a.status || "",
+    url: a.job_url || "",
+    qui,
+    candStatut: a.appt_type === "candidature" ? (a.cand_status || "envoyee") : null,
+    raw: a,
+  });
+}
+
+// ── tasks : tout ce qui est à faire ───────────────────────────
+function _crmFromTask(t) {
+  const nom    = (t.companies && t.companies.name) || "";
+  const ouvert = t.status === "todo" || t.status === "in_progress";
+  return _crmItem({
+    id: "task:" + t.id,
+    src: "task",
+    kind: "action",
+    bucket: ouvert ? "todo" : "done",
+    date: _crmDate(t.due_date) || _crmDate(t.created_at),
+    dossier: _crmKeyDossier(t.company_id, nom),
+    company: nom,
+    companyId: t.company_id || null,
+    canal: "autre",
+    titre: t.title || "Action",
+    resume: _crmResume(t.notes || ""),
+    statut: t.status || "todo",
+    raw: t,
+  });
+}
+
+// ── Legacy (lecture seule) — tout va dans « Fait » ────────────
+function _crmFromLegacyAction(a) {
+  const nom = (a.jobs && a.jobs.company) || "";
+  const t   = (a.jobs && a.jobs.title) || "";
+  const map = { applied: "candidature", followup: "appel_sortant", interview: "entretien",
+                rejected: "email_recu", offer: "email_recu", acknowledged: "email_recu" };
+  return _crmItem({
+    id: "la:" + a.id, src: "legacy-action", kind: "echange", bucket: "done",
+    date: _crmDate(a.action_date) || _crmDate(a.created_at),
+    dossier: _crmKeyDossier(null, nom), company: nom,
+    canal: map[a.action_type] || "autre",
+    titre: t ? (t + " — " + (a.action_type || "suivi")) : (a.action_type || "Suivi"),
+    resume: _crmResume(a.notes || ""),
+    resultat: a.action_type === "rejected" ? "negatif" : (a.action_type === "offer" ? "positif" : null),
+    statut: a.action_status || "", url: (a.jobs && a.jobs.url) || "",
+    legacy: true, raw: a,
+  });
+}
+
+function _crmFromLegacyApplication(ap) {
+  const nom = (ap.jobs && ap.jobs.company) || "";
+  const t   = (ap.jobs && ap.jobs.title) || "Candidature";
+  const res = ap.status === "rejected" ? "negatif"
+            : (ap.status === "offer" || ap.status === "interview") ? "positif"
+            : "en_attente";
+  return _crmItem({
+    id: "lap:" + ap.id, src: "legacy-app", kind: "echange", bucket: "done",
+    date: _crmDate(ap.applied_at) || _crmDate(ap.created_at),
+    dossier: _crmKeyDossier(null, nom), company: nom,
+    canal: "candidature", titre: t,
+    resume: _crmResume(ap.notes || ""), resultat: res, statut: ap.status || "",
+    url: (ap.jobs && ap.jobs.url) || "", legacy: true, raw: ap,
+  });
+}
+
+function _crmFromLegacyVisit(v) {
+  const nom = v.company_name || "";
+  const map = { cv_left: "CV déposé", met_contact: "Contact rencontré",
+                unavailable: "Personne absente", refused: "Refusé", planned: "Visite prévue" };
+  return _crmItem({
+    id: "lv:" + v.id, src: "legacy-visit", kind: "echange", bucket: "done",
+    date: _crmDate(v.visited_at) || _crmDate(v.created_at),
+    dossier: _crmKeyDossier(null, nom), company: nom,
+    canal: "visite_terrain",
+    titre: map[v.result] || "Visite",
+    resume: _crmResume([v.contact_name, v.positions, v.visit_notes].filter(Boolean).join(" · ")),
+    resultat: v.result === "refused" ? "negatif" : (v.result === "met_contact" ? "positif" : null),
+    statut: v.result || "", legacy: true, raw: v,
+  });
+}
+
+function _crmFromLegacyJournal(j) {
+  return _crmItem({
+    id: "lj:" + j.id, src: "legacy-journal", kind: "echange", bucket: "done",
+    date: _crmDate(j.event_date), dossier: _crmKeyDossier(null, j.company || ""),
+    company: j.company || "", canal: "autre", titre: j.title || "Journal",
+    resume: _crmResume([j.contact, j.notes].filter(Boolean).join(" · ")),
+    legacy: true, raw: j,
+  });
+}
+
+// ── Chargement unique ─────────────────────────────────────────
+async function crmLoad(userId, force = false) {
+  if (window._crm && window._crm.userId === userId && !force) return window._crm;
+
+  const [companies, contacts, appts, tasks, lActions, lApps, lVisits, lJournal] = await Promise.all([
+    getCompanies(userId).catch(() => []),
+    getContacts(userId).catch(() => []),
+    crmGetAppointments(userId).catch(() => []),
+    crmGetTasks(userId).catch(() => []),
+    crmGetLegacyActions(userId).catch(() => []),
+    crmGetLegacyApplications(userId).catch(() => []),
+    crmGetLegacyVisits(userId).catch(() => []),
+    crmGetLegacyJournal(userId).catch(() => []),
+  ]);
+
+  const items = []
+    .concat(appts.map(_crmFromAppointment))
+    .concat(tasks.map(_crmFromTask))
+    .concat(lActions.map(_crmFromLegacyAction))
+    .concat(lApps.map(_crmFromLegacyApplication))
+    .concat(lVisits.map(_crmFromLegacyVisit))
+    .concat(lJournal.map(_crmFromLegacyJournal));
+
+  window._crm = {
+    userId, companies, contacts, items,
+    loadedAt: new Date(),
+    dossiers: [], dossierByKey: new Map(), itemById: new Map(),
+  };
+  _crmBuildDossiers();
+  return window._crm;
+}
+
+// Regroupe les items par entreprise, calcule dernier échange et prochaine action.
+function _crmBuildDossiers() {
+  const S = window._crm;
+  if (!S) return;
+  const map = new Map();
+
+  // Les entreprises connues existent même sans échange.
+  S.companies.forEach(c => {
+    const key = _crmKeyDossier(c.id, c.name);
+    map.set(key, { key, nom: c.name || "(sans nom)", companyId: c.id,
+                   city: c.city || "", status: c.status || "prospect", items: [] });
+  });
+
+  // Index nom normalisé → id d'entreprise, pour rattacher l'historique importé.
+  const parNom = new Map();
+  S.companies.forEach(c => { const k = _crmNorm(c.name); if (k && !parNom.has(k)) parNom.set(k, c.id); });
+
+  S.itemById = new Map();
+  S.items.forEach(it => {
+    if (!it.companyId && it.company) {
+      const cid = parNom.get(_crmNorm(it.company));
+      if (cid) { it.companyId = cid; it.dossier = "c:" + cid; }
+    }
+    S.itemById.set(it.id, it);
+    const key = it.dossier || CRM_SANS_DOSSIER;
+    if (!map.has(key)) {
+      map.set(key, { key, nom: it.company || "(sans entreprise)",
+                     companyId: it.companyId || null, city: "", status: "prospect", items: [] });
+    }
+    const d = map.get(key);
+    if (!d.companyId && it.companyId) d.companyId = it.companyId;
+    it.dossier = key;
+    d.items.push(it);
+  });
+
+  const now = Date.now();
+  map.forEach(d => {
+    d.items.sort((a, b) => (b.date ? b.date.getTime() : 0) - (a.date ? a.date.getTime() : 0));
+    d.dernier = d.items.find(i => i.kind === "echange" && i.date) || null;
+    // Prochaine action = la plus proche dans le temps parmi les items « à faire ».
+    const todos = d.items.filter(i => i.bucket === "todo" && i.date).sort((a, b) => a.date - b.date);
+    d.prochaine = todos[0] || null;
+    d.nbTodo    = d.items.filter(i => i.bucket === "todo").length;
+    const cand  = d.items.find(i => i.canal === "candidature");
+    d.poste     = cand ? cand.titre : "";
+    // Candidature la plus récente modifiable (v1.25) : porte le statut du dossier.
+    d.candidature = d.items.find(i => i.src === "appt" && i.canal === "candidature") || null;
+    d.candStatut  = d.candidature ? d.candidature.candStatut : null;
+    // Vivant = quelque chose de prévu, ou un échange récent qui ne s'est pas mal terminé.
+    const recent = d.dernier && d.dernier.date
+                && (now - d.dernier.date.getTime()) < CRM_VIVANT_JOURS * 86400000;
+    d.vivant = d.status !== "closed"
+            && (d.nbTodo > 0 || (recent && d.dernier.resultat !== "negatif"));
+    d.recherche = _crmNorm([d.nom, d.city, d.poste,
+                            d.items.map(i => i.titre + " " + i.resume).join(" ")].join(" "));
+  });
+
+  S.dossiers     = Array.from(map.values());
+  S.dossierByKey = map;
+}
+
+// ================================================================
+// ÉCRAN PRINCIPAL — « Mon suivi » (#suivi)
+// ================================================================
+
+window._crmPeriode = "all";   // all | 7 | 30 | 90 | 365
+window._crmCanal   = "all";   // all | clé de CRM_CANAL regroupée
+window._crmLimite  = 200;     // pagination d'affichage de l'onglet Fait
+
+const CRM_TABS = [
+  { key: "todo", emoji: "📌", label: "À faire",  sous: "ce que je dois faire" },
+  { key: "now",  emoji: "🔄", label: "En cours", sous: "ce que je fais" },
+  { key: "done", emoji: "✅", label: "Fait",     sous: "ce que j'ai fait" },
+];
+
+const CRM_FILTRE_CANAL = [
+  { key: "all",            label: "Tous" },
+  { key: "appel",          label: "📞 Appels" },
+  { key: "email",          label: "✉️ Emails" },
+  { key: "entretien",      label: "🤝 RDV" },
+  { key: "visite_terrain", label: "🚪 Visites" },
+  { key: "candidature",    label: "📨 Candidatures" },
+];
+
+const CRM_FILTRE_PERIODE = [
+  { key: "all", label: "Tout" }, { key: "7", label: "7 j" },
+  { key: "30", label: "30 j" },  { key: "90", label: "3 mois" },
+  { key: "365", label: "12 mois" },
+];
+
+async function renderSuivi(userId) {
+  window._crmUser = userId;
+  const main = document.getElementById("main-content");
+  main.innerHTML = `
+    <div class="page-header">
+      <div>
+        <h1>Mon suivi</h1>
+        <p>Ce que j'ai fait · ce que je fais · ce que je dois faire</p>
+      </div>
+      <div class="crm-head-actions">
+        <button class="btn btn-primary" onclick="crmEchangeForm()">＋ Échange</button>
+        <button class="btn btn-secondary" onclick="crmActionForm()">＋ Action à faire</button>
+      </div>
+    </div>
+    <div id="crm-root"><div class="loading"><div class="spinner"></div><p>Chargement…</p></div></div>`;
+
+  try {
+    await crmLoad(userId);
+  } catch (e) {
+    document.getElementById("crm-root").innerHTML =
+      `<div class="card"><p>❌ Impossible de charger les données.</p>
+       <p style="color:var(--text-muted);font-size:.9rem">${_crmEsc(e.message || e)}</p>
+       <button class="btn btn-secondary" onclick="crmRefresh()">Réessayer</button></div>`;
+    return;
+  }
+  _crmRenderShell();
+}
+
+// Recharge depuis Supabase puis redessine.
+async function crmRefresh() {
+  const userId = window._crmUser;
+  if (!userId) return;
+  window._crmSel.clear();
+  await crmLoad(userId, true);
+  if (document.getElementById("crm-root")) { _crmRenderShell(); return; }
+  if (document.getElementById("simple-root")) { _simpleRedessiner(); return; }
+  // Les formulaires servent aussi depuis l'Agenda : on y redessine la page.
+  if (location.hash.replace("#", "") === "calendar" && typeof renderCalendar === "function") {
+    renderCalendar(userId);
+  }
+}
+
+function _crmRenderShell() {
+  const root = document.getElementById("crm-root");
+  if (!root) return;
+  const c = _crmCompteurs();
+  root.innerHTML = `
+    <div class="crm-bar">
+      <input id="crm-q" class="crm-search" type="search" autocomplete="off"
+             placeholder="🔎 Rechercher : entreprise, poste, un mot dit au téléphone…"
+             value="${_crmEsc(window._crmQuery)}" oninput="crmSetQuery(this.value)">
+      <div class="crm-tabs">
+        ${CRM_TABS.map(t => `
+          <button class="crm-tab ${window._crmTab === t.key ? "active" : ""}"
+                  onclick="crmSetTab('${t.key}')" title="${t.sous}">
+            <span>${t.emoji} ${t.label}</span>
+            <span class="crm-tab-count">${c[t.key]}</span>
+          </button>`).join("")}
+      </div>
+    </div>
+    <div id="crm-filtres"></div>
+    <div id="crm-list"></div>
+    <div id="crm-floatbar" class="crm-floatbar" hidden></div>`;
+  _crmRenderFiltres();
+  _crmRenderList();
+  const q = document.getElementById("crm-q");
+  if (q && window._crmQuery) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+}
+
+function _crmCompteurs() {
+  const S = window._crm || { items: [], dossiers: [] };
+  return {
+    todo: S.items.filter(i => i.bucket === "todo").length,
+    now:  S.dossiers.filter(d => _crmDossierReel(d) && d.vivant).length,
+    done: S.items.filter(i => i.bucket === "done").length,
+  };
+}
+
+// ── Filtres (une seule ligne de pastilles) ────────────────────
+function _crmRenderFiltres() {
+  const el = document.getElementById("crm-filtres");
+  if (!el) return;
+  if (window._crmTab === "todo") { el.innerHTML = ""; return; }
+  el.innerHTML = `
+    <div class="crm-filtres">
+      <span class="crm-filtre-lab">Période</span>
+      ${CRM_FILTRE_PERIODE.map(p => `<button class="crm-pill ${window._crmPeriode === p.key ? "on" : ""}"
+        onclick="crmSetPeriode('${p.key}')">${p.label}</button>`).join("")}
+      <span class="crm-filtre-sep"></span>
+      <span class="crm-filtre-lab">Canal</span>
+      ${CRM_FILTRE_CANAL.map(f => `<button class="crm-pill ${window._crmCanal === f.key ? "on" : ""}"
+        onclick="crmSetCanal('${f.key}')">${f.label}</button>`).join("")}
+    </div>`;
+}
+
+function crmSetTab(tab) {
+  window._crmTab = tab;
+  window._crmSel.clear();
+  window._crmLimite = 200;
+  _crmRenderShell();
+}
+
+function crmSetQuery(v) {
+  window._crmQuery = v || "";
+  window._crmLimite = 200;
+  _crmRenderList();
+}
+
+function crmSetPeriode(p) { window._crmPeriode = p; window._crmLimite = 200; _crmRenderFiltres(); _crmRenderList(); }
+function crmSetCanal(c)   { window._crmCanal   = c; window._crmLimite = 200; _crmRenderFiltres(); _crmRenderList(); }
+
+// ── Filtrage en mémoire ───────────────────────────────────────
+function _crmMatchQuery(txt) {
+  const q = _crmNorm(window._crmQuery);
+  if (!q) return true;
+  const cible = _crmNorm(txt);
+  return q.split(/\s+/).every(mot => cible.includes(mot));
+}
+
+function _crmMatchCanal(canal) {
+  const f = window._crmCanal;
+  if (f === "all") return true;
+  if (f === "appel") return canal === "appel_sortant" || canal === "appel_entrant";
+  if (f === "email") return canal === "email_envoye" || canal === "email_recu";
+  return canal === f;
+}
+
+function _crmMatchPeriode(date) {
+  if (window._crmPeriode === "all") return true;
+  if (!date) return false;
+  const j = parseInt(window._crmPeriode, 10);
+  return (Date.now() - date.getTime()) <= j * 86400000;
+}
+
+// ── Rendu de la liste selon l'onglet ──────────────────────────
+function _crmRenderList() {
+  const el = document.getElementById("crm-list");
+  if (!el) return;
+  if (window._crmTab === "todo")      el.innerHTML = _crmHtmlTodo();
+  else if (window._crmTab === "now")  el.innerHTML = _crmHtmlNow();
+  else                                el.innerHTML = _crmHtmlDone();
+  _crmRenderFloatBar();
+  _crmSyncSelAllBox();
+  _crmChargerLieux();
+}
+
+function _crmVide(emoji, titre, sous) {
+  return `<div class="crm-empty"><div class="crm-empty-emo">${emoji}</div>
+          <h3>${_crmEsc(titre)}</h3><p>${_crmEsc(sous)}</p></div>`;
+}
+
+// ── Onglet 1 : À FAIRE ────────────────────────────────────────
+function _crmHtmlTodo() {
+  const S = window._crm;
+  const items = S.items
+    .filter(i => i.bucket === "todo")
+    .filter(i => _crmMatchQuery(i.company + " " + i.titre + " " + i.resume))
+    .sort((a, b) => {
+      const da = a.date ? a.date.getTime() : Infinity;
+      const db = b.date ? b.date.getTime() : Infinity;
+      return da - db;
+    });
+
+  window._crmVisibleIds = items.map(i => i.id);
+
+  if (!items.length) {
+    return window._crmQuery
+      ? _crmVide("🔎", "Aucune action trouvée", "Essayez un autre mot.")
+      : _crmVide("🎉", "Rien en attente", "Aucune action à faire pour l'instant.");
+  }
+
+  // Groupes temporels
+  const groupes = [
+    { titre: "⚠️ En retard",   cls: "retard",  test: j => j !== null && j < 0 },
+    { titre: "📍 Aujourd'hui", cls: "today",   test: j => j === 0 },
+    { titre: "Cette semaine",  cls: "",        test: j => j !== null && j >= 1 && j <= 7 },
+    { titre: "Plus tard",      cls: "",        test: j => j !== null && j > 7 },
+    { titre: "Sans date",      cls: "",        test: j => j === null },
+  ];
+
+  let html = _crmListHead(items.length);
+  groupes.forEach(g => {
+    const lot = items.filter(i => g.test(_crmJoursDepuis(i.date)));
+    if (!lot.length) return;
+    html += `<div class="crm-group ${g.cls}">
+               <div class="crm-group-head">${g.titre} <span>${lot.length}</span></div>
+               ${lot.map(_crmRowTodo).join("")}
+             </div>`;
+  });
+  return html;
+}
+
+function _crmBtnEdit(it, mini = true) {
+  if (it.legacy) return "";
+  const fn  = it.src === "task" ? "crmActionForm" : "crmEchangeForm";
+  const cls = mini ? "crm-mini" : "crm-fil-edit";
+  return `<button class="${cls}" title="Modifier"
+    onclick="event.stopPropagation();${fn}(null,'${it.id}')">✏️</button>`;
+}
+
+// Le titre répète souvent le nom de l'entreprise (« Relancer · groupe AT PATRIMOINE »)
+// alors que la ligne l'affiche déjà : on le retire pour ne rien lire deux fois.
+function _crmTitreCourt(titre, nom) {
+  const t = String(titre || "").trim();
+  const cible = _crmNorm(nom);
+  if (!t || !cible) return t;
+  // 1) Segments séparés par ·, —, – ou - strictement égaux au nom de l'entreprise.
+  let reste = t.split(/\s*[·—–]\s*/).filter(p => _crmNorm(p) !== cible).join(" · ").trim();
+  if (!reste) return t;
+  // 2) Nom collé en fin de titre (« Relancer groupe AT PATRIMOINE »).
+  const motsNom = cible.split(" ").filter(Boolean);
+  const mots = reste.split(/\s+/);
+  if (motsNom.length && mots.length > motsNom.length) {
+    const queue = mots.slice(-motsNom.length).map(_crmNorm).join(" ");
+    if (queue === cible) reste = mots.slice(0, -motsNom.length).join(" ").trim();
+  }
+  return reste || t;
+}
+
+// ── Une seule structure de ligne pour les trois onglets ───────
+// Toujours le même ordre, toujours au même endroit :
+//   1. QUAND         date · heure — puis le relatif (« dans 21 j »)
+//   2. QUI & QUOI    canal · entreprise · ville · objet · étiquettes
+//   3. CE QUI S'EST DIT
+//   4. ET APRÈS      la prochaine action, ou son absence
+// Aucun bouton sur la ligne : les actions vivent dans la barre du bas,
+// et n'apparaissent qu'une fois une ou plusieurs lignes cochées.
+function _crmLigne(o) {
+  const sel = window._crmSel.has(o.selId);
+  const c   = o.canal ? (CRM_CANAL[o.canal] || CRM_CANAL.autre) : null;
+  const nomVisible = o.nom && !_crmNomVide(o.nom);
+  return `
+  <div class="crm-row ${o.cls || ""} ${sel ? "sel" : ""}" data-sel="${o.selId}">
+    <label class="crm-cb" onclick="event.stopPropagation()">
+      <input type="checkbox" ${sel ? "checked" : ""} onclick="crmToggleSel('${o.selId}', this.checked, event)">
+    </label>
+    ${_crmLogo(o.companyId, o.nom, 30)}
+    <div class="crm-row-main" onclick="crmOpenDossier('${_crmEsc(o.dossier)}')">
+      <div class="crm-row-quand">
+        ${o.date ? _crmJourCourt(o.date) : "date inconnue"}${o.heure ? " · " + o.heure : ""}
+        ${o.date ? `<span class="crm-row-rel">${_crmIlYA(o.date)}</span>` : ""}
+      </div>
+      <div class="crm-row-titre">
+        <span class="crm-canal" title="${c ? _crmEsc(c.label) : ""}">${c ? c.emoji : "•"}</span>
+        ${nomVisible ? `<strong>${_crmEsc(o.nom)}${!o.ville && o.titre ? " —" : ""}</strong>` : ""}
+        ${o.ville ? `<span class="crm-row-city">${_crmEsc(o.ville)}${o.titre ? " —" : ""}</span>` : ""}
+        ${o.titre ? `<span class="crm-row-objet">${_crmEsc(o.titre)}</span>` : ""}
+        ${(o.tags || []).filter(Boolean).join("")}
+      </div>
+      ${o.resume ? `<div class="crm-row-note">${_crmEsc(o.resume)}</div>` : ""}
+      ${o.suite ? `<div class="crm-row-next">${o.suite}</div>` : ""}
+    </div>
+  </div>`;
+}
+
+// Étiquette « ➡️ prochaine action » ou son absence, commune aux trois onglets.
+function _crmSuiteHtml(prochaine, nom) {
+  if (!prochaine) return `<span class="crm-nothing">⚠️ Rien de prévu</span>`;
+  return `➡️ ${_crmEsc(_crmTitreCourt(prochaine.titre, nom))} — `
+    + `<strong>${_crmJourCourt(prochaine.date)}</strong> `
+    + `<span class="crm-row-rel">${_crmIlYA(prochaine.date)}</span>`;
+}
+
+// ── Onglet À faire ────────────────────────────────────────────
+function _crmRowTodo(it) {
+  const j       = _crmJoursDepuis(it.date);
+  const tard    = j !== null && j < 0;
+  const debrief = it.src === "appt" && tard;
+  return _crmLigne({
+    selId: it.id, dossier: it.dossier, cls: tard ? "late" : "",
+    companyId: it.companyId, nom: it.company,
+    date: it.date, heure: _crmHeure(it.date),
+    canal: it.src === "task" ? null : it.canal,
+    ville: _crmVilleDe(it.companyId),
+    titre: _crmTitreCourt(it.titre, it.company),
+    tags: [
+      it.qui ? `<span class="crm-tag">👤 ${_crmEsc(it.qui)}</span>` : "",
+      debrief ? `<span class="crm-tag warn">à débriefer</span>` : "",
+    ],
+    resume: it.resume,
+  });
+}
+
+// ── Onglet En cours ───────────────────────────────────────────
+function _crmRowDossier(d) {
+  const der = d.dernier;
+  const res = der && der.resultat ? CRM_RESULTAT[der.resultat] : null;
+  return _crmLigne({
+    selId: "dos:" + d.key, dossier: d.key, cls: "dossier",
+    companyId: d.companyId, nom: d.nom,
+    date: der ? der.date : null, heure: "",
+    canal: der ? der.canal : null,
+    ville: d.city,
+    titre: d.poste ? _crmTitreCourt(d.poste, d.nom) : "",
+    tags: [
+      der && der.qui ? `<span class="crm-tag">👤 ${_crmEsc(der.qui)}</span>` : "",
+      res ? `<span class="crm-tag" style="color:${res.color}">${res.emoji} ${res.label}</span>` : "",
+    ],
+    resume: der ? (der.resume || _crmTitreCourt(der.titre, d.nom)) : "Aucun échange enregistré",
+    suite: _crmSuiteHtml(d.prochaine, d.nom),
+  });
+}
+
+// ── Onglet Fait ───────────────────────────────────────────────
+function _crmRowDone(it) {
+  const res = it.resultat ? CRM_RESULTAT[it.resultat] : null;
+  return _crmLigne({
+    selId: it.id, dossier: it.dossier, cls: "done",
+    companyId: it.companyId, nom: it.company,
+    date: it.date, heure: _crmHeure(it.date),
+    canal: it.canal,
+    ville: _crmVilleDe(it.companyId),
+    titre: _crmTitreCourt(it.titre, it.company),
+    tags: [
+      it.qui ? `<span class="crm-tag">👤 ${_crmEsc(it.qui)}</span>` : "",
+      res ? `<span class="crm-tag" style="color:${res.color}">${res.emoji} ${res.label}</span>` : "",
+      it.url ? `<span class="crm-tag" title="Lien de l'offre enregistré">🔗</span>` : "",
+      it.legacy ? `<span class="crm-tag old" title="Historique importé">ancien</span>` : "",
+    ],
+    resume: it.resume,
+  });
+}
+
+function _crmVilleDe(companyId) {
+  if (!companyId || !window._crm) return "";
+  const c = window._crm.companies.find(x => x.id === companyId);
+  return (c && c.city) || "";
+}
+
+// ── Barre du bas : toutes les actions, et elles seules ────────
+// Rien n'est cliquable sur une ligne : on coche, puis on agit.
+// Les actions qui n'ont de sens que sur un seul élément (modifier, ouvrir
+// l'offre, la fiche entreprise) n'apparaissent qu'à une sélection unique.
+function _crmRenderFloatBar() {
+  const bar = document.getElementById("crm-floatbar");
+  if (!bar) return;
+  const n = window._crmSel.size;
+  if (!n) { bar.hidden = true; bar.innerHTML = ""; return; }
+
+  const seul = n === 1 ? Array.from(window._crmSel)[0] : null;
+  const item = seul && !seul.startsWith("dos:") ? _crmGet(seul) : null;
+  let actions = "";
+
+  if (window._crmTab === "todo") {
+    if (item && !item.legacy) actions += `<button class="btn btn-secondary btn-sm" onclick="crmSelAction('modifier')">✏️ Modifier</button>`;
+    actions += `
+      <button class="btn btn-primary btn-sm"   onclick="crmBulk('fait')">✓ Marquer fait</button>
+      <button class="btn btn-secondary btn-sm" onclick="crmBulk('reporter')">⏰ Reporter de 7 jours</button>
+      <button class="btn btn-danger btn-sm"    onclick="crmBulk('supprimer')">✕ Supprimer</button>`;
+  } else if (window._crmTab === "now") {
+    if (seul) actions += `
+      <button class="btn btn-primary btn-sm"   onclick="crmSelAction('echange')">＋ Échange</button>
+      <button class="btn btn-secondary btn-sm" onclick="crmSelAction('fiche')">✏️ Fiche entreprise</button>`;
+    actions += `
+      <button class="btn btn-secondary btn-sm" onclick="crmBulk('relancer')">⏰ Relancer dans 7 jours</button>
+      <button class="btn btn-secondary btn-sm" onclick="crmBulk('classer')">📁 Classer sans suite</button>`;
+  } else {
+    if (item && !item.legacy) actions += `<button class="btn btn-secondary btn-sm" onclick="crmSelAction('modifier')">✏️ Modifier</button>`;
+    if (item && item.url)     actions += `<button class="btn btn-secondary btn-sm" onclick="crmSelAction('offre')">🔗 Voir l'offre</button>`;
+    actions += `<button class="btn btn-danger btn-sm" onclick="crmBulk('supprimer')">✕ Supprimer</button>`;
+  }
+
+  bar.hidden = false;
+  bar.innerHTML = `<span class="crm-float-n">${n} sélectionné${n > 1 ? "s" : ""}</span>
+                   ${actions}
+                   <button class="btn btn-ghost btn-sm" onclick="crmSelAll(false)">Annuler</button>`;
+}
+
+// Actions n'ayant de sens que sur un seul élément coché.
+function crmSelAction(action) {
+  const ids = Array.from(window._crmSel);
+  if (ids.length !== 1) return;
+  const id = ids[0];
+  if (id.startsWith("dos:")) {
+    const key = id.slice(4);
+    if (action === "echange") crmEchangeForm(key);
+    else if (action === "fiche") crmCompanyForm(key);
+    return;
+  }
+  const it = _crmGet(id);
+  if (!it) return;
+  if (action === "modifier") {
+    if (it.src === "task") crmActionForm(null, id);
+    else crmEchangeForm(null, id);
+  } else if (action === "offre" && it.url) {
+    window.open(it.url, "_blank", "noopener");
+  }
+}
+
+
+// ── Onglet 2 : EN COURS (dossiers vivants) ────────────────────
+function _crmHtmlNow() {
+  const S = window._crm;
+  const dossiers = S.dossiers
+    .filter(_crmDossierReel)
+    .filter(d => d.vivant)
+    .filter(d => _crmMatchQuery(d.recherche))
+    .filter(d => window._crmCanal === "all"
+              || d.items.some(i => _crmMatchCanal(i.canal)))
+    .filter(d => !d.dernier || _crmMatchPeriode(d.dernier.date) || d.nbTodo > 0)
+    .sort((a, b) => {
+      // Ce qui n'a rien de prévu remonte : c'est là qu'il y a un trou.
+      if (!a.prochaine && b.prochaine) return -1;
+      if (a.prochaine && !b.prochaine) return 1;
+      if (a.prochaine && b.prochaine) return a.prochaine.date - b.prochaine.date;
+      const da = a.dernier && a.dernier.date ? a.dernier.date.getTime() : 0;
+      const db = b.dernier && b.dernier.date ? b.dernier.date.getTime() : 0;
+      return db - da;
+    });
+
+  window._crmVisibleIds = dossiers.map(d => "dos:" + d.key);
+
+  if (!dossiers.length) {
+    return _crmVide("🌱", "Aucun dossier en cours",
+      "Un dossier apparaît ici dès qu'il a une action prévue ou un échange récent.");
+  }
+  return _crmListHead(dossiers.length) + dossiers.map(_crmRowDossier).join("");
+}
+
+
+// ── Onglet 3 : FAIT (journal complet) ─────────────────────────
+function _crmHtmlDone() {
+  const S = window._crm;
+  const items = S.items
+    .filter(i => i.bucket === "done")
+    .filter(i => _crmMatchCanal(i.canal))
+    .filter(i => _crmMatchPeriode(i.date))
+    .filter(i => _crmMatchQuery(i.company + " " + i.titre + " " + i.resume))
+    .sort((a, b) => (b.date ? b.date.getTime() : 0) - (a.date ? a.date.getTime() : 0));
+
+  window._crmVisibleIds = items.map(i => i.id);
+  if (!items.length) return _crmVide("🗂", "Rien à afficher", "Aucun échange ne correspond à ce filtre.");
+
+  const total = items.length;
+  const vus   = items.slice(0, window._crmLimite);
+  let html = _crmListHead(total);
+  let annee = null;
+  vus.forEach(it => {
+    const a = it.date ? it.date.getFullYear() : null;
+    if (a !== annee) { annee = a; html += `<div class="crm-year">${a || "Sans date"}</div>`; }
+    html += _crmRowDone(it);
+  });
+  if (total > vus.length) {
+    html += `<div class="crm-more"><button class="btn btn-secondary" onclick="crmPlus()">
+             Afficher ${Math.min(200, total - vus.length)} de plus (${total - vus.length} restants)</button></div>`;
+  }
+  return html;
+}
+
+function crmPlus() { window._crmLimite += 200; _crmRenderList(); }
+
+
+
+// ================================================================
+// LOGO D'ENTREPRISE
+// ================================================================
+// L'image vient du service de favicons de Google, qui a besoin d'un DOMAINE.
+// On le déduit du site web de la fiche entreprise, sinon de son adresse email.
+// Sans domaine connu : pastille colorée avec les initiales (stable, hors ligne,
+// et jamais de requête réseau inutile). Le domaine s'obtient en renseignant
+// « Site web » dans la fiche entreprise (✏️ dans l'entête du panneau).
+
+// Mots qui ne portent pas l'identité de l'entreprise (pour les initiales).
+const CRM_MOTS_VIDES = new Set([
+  "groupe", "group", "sarl", "sas", "sasu", "sa", "eurl", "sci", "ets",
+  "etablissements", "etablissement", "societe", "ste", "cie", "compagnie",
+  "entreprise", "le", "la", "les", "de", "du", "des", "l", "d", "et",
+]);
+
+// Nom générique = pas d'entreprise identifiée.
+function _crmNomVide(nom) {
+  const n = _crmNorm(nom);
+  return !n || n.startsWith("entreprise non") || n.startsWith("(sans")
+      || n === "sans entreprise" || n === "(sans nom)";
+}
+
+// Extrait un domaine exploitable d'un site web ou d'une adresse email.
+function _crmDomaine(c) {
+  if (!c) return "";
+  let d = String(c.website || c.email || "").trim().toLowerCase();
+  if (!d) return "";
+  if (d.includes("@")) d = d.split("@").pop();
+  d = d.replace(/^[a-z]+:\/\//, "").replace(/^www\./, "").split(/[/?#]/)[0];
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d) ? d : "";
+}
+
+function _crmInitiales(nom) {
+  const mots = _crmNorm(nom).replace(/[^a-z0-9]+/g, " ").split(" ")
+    .filter(m => m && !CRM_MOTS_VIDES.has(m));
+  if (!mots.length) return "?";
+  return (mots[0][0] + (mots[1] ? mots[1][0] : "")).toUpperCase();
+}
+
+// Couleur stable dérivée du nom : la même entreprise garde toujours la sienne.
+function _crmCouleur(nom) {
+  let h = 0;
+  const n = _crmNorm(nom);
+  for (let i = 0; i < n.length; i++) h = (h * 31 + n.charCodeAt(i)) % 360;
+  return h;
+}
+
+// Quand Google ne connaît pas le site, il renvoie un globe générique — toujours en
+// 16×16, alors qu'un vrai logo revient plus grand. On s'en sert pour l'écarter :
+// des initiales lisibles valent mieux qu'un globe qui ne dit rien.
+function _crmLogoCharge(img) { if (img.naturalWidth <= 16) img.remove(); }
+
+// Pastille d'entreprise : logo Google si on connaît le domaine, initiales sinon.
+// L'image se superpose aux initiales et disparaît si elle ne charge pas.
+function _crmLogo(companyId, nom, taille = 26) {
+  const style = `--crm-logo-taille:${taille}px`;
+  if (_crmNomVide(nom)) {
+    return `<span class="crm-logo vide" style="${style}" title="Entreprise non précisée">•</span>`;
+  }
+  const c = companyId && window._crm
+    ? window._crm.companies.find(x => x.id === companyId) : null;
+  const dom = _crmDomaine(c);
+  const teinte = _crmCouleur(nom);
+  const lieu = _crmLieuTexte(c, nom);
+  return `<span class="crm-logo" style="${style};--crm-logo-teinte:${teinte}" title="${_crmEsc(nom)}"
+    ${lieu ? `data-lieu="${_crmEsc(lieu)}"` : ""}>
+    <span class="crm-logo-txt">${_crmEsc(_crmInitiales(nom))}</span>
+    ${dom ? `<img src="https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(dom)}"
+                 alt="" loading="lazy" referrerpolicy="no-referrer"
+                 onerror="this.remove()" onload="_crmLogoCharge(this)">` : ""}
+  </span>`;
+}
+
+// ================================================================
+// LIEU DE L'ENTREPRISE — photo Street View, sinon carte
+// ================================================================
+// « Ville + nom d'entreprise » = un lieu localisable. Google Street View sait
+// résoudre ce texte en photo ; c'est ce qu'on affiche en priorité.
+// ⚠️ L'API renvoie une image grise « pas d'imagerie » au lieu d'une erreur :
+// on interroge donc d'abord ses MÉTADONNÉES (gratuites) et on n'affiche la
+// photo que si elles répondent OK.
+// Sans Street View disponible (facturation Google Cloud non activée), la fiche
+// entreprise retombe sur une carte centrée sur l'adresse — géocodée gratuitement
+// par la Base Adresse Nationale, qui sait placer une adresse ou une commune
+// mais pas un nom d'entreprise (seul Google en est capable).
+
+window._crmSvDispo = null;      // null = pas encore testé (une seule sonde par session)
+window._crmSvErreur = "";
+
+function _crmCleMaps() {
+  return (typeof CONFIG !== "undefined" && CONFIG.GOOGLE_MAPS_API_KEY) || "";
+}
+
+function _crmCache(cle, valeur) {
+  try {
+    if (valeur === undefined) return localStorage.getItem(cle);
+    localStorage.setItem(cle, valeur);
+  } catch (_) {}
+  return null;
+}
+
+// Texte de localisation le plus précis dont on dispose.
+function _crmLieuTexte(c, nom, ville) {
+  const v = (ville || (c && c.city) || "").trim();
+  const adr = (c && c.address || "").trim();
+  const cp = (c && c.zip || "").trim();
+  if (adr && (v || cp)) return [adr, [cp, v].filter(Boolean).join(" ")].join(", ") + ", France";
+  if (!v) return "";
+  return `${nom}, ${v}, France`;
+}
+
+// Sonde unique : Street View répond-il pour ce compte Google ?
+async function _crmSondeSv() {
+  if (window._crmSvDispo !== null) return window._crmSvDispo;
+  const cle = _crmCleMaps();
+  if (!cle) { window._crmSvDispo = false; window._crmSvErreur = "Aucune clé Google Maps dans config.js"; return false; }
+  try {
+    const r = await fetch("https://maps.googleapis.com/maps/api/streetview/metadata?location=Paris,France&key=" + cle);
+    const j = await r.json();
+    window._crmSvDispo = j.status === "OK";
+    window._crmSvErreur = j.error_message || (j.status !== "OK" ? j.status : "");
+  } catch (_) {
+    window._crmSvDispo = false;
+    window._crmSvErreur = "Service injoignable";
+  }
+  return window._crmSvDispo;
+}
+
+// Y a-t-il une photo pour CE lieu ? (mis en cache : la couverture ne bouge pas)
+async function _crmSvPourLieu(lieu) {
+  const k = "crm.sv." + lieu;
+  const memo = _crmCache(k);
+  if (memo !== null) return memo === "1";
+  if (!await _crmSondeSv()) return false;
+  try {
+    const r = await fetch("https://maps.googleapis.com/maps/api/streetview/metadata?location="
+      + encodeURIComponent(lieu) + "&key=" + _crmCleMaps());
+    const j = await r.json();
+    const ok = j.status === "OK";
+    _crmCache(k, ok ? "1" : "0");
+    return ok;
+  } catch (_) { return false; }
+}
+
+function _crmSvUrl(lieu, l, h) {
+  return "https://maps.googleapis.com/maps/api/streetview?size=" + l + "x" + h
+    + "&fov=80&location=" + encodeURIComponent(lieu) + "&key=" + _crmCleMaps();
+}
+
+function _crmMapsUrl(lieu) {
+  return "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(lieu);
+}
+
+// Coordonnées de l'entreprise : mémorisées sur la fiche, géocodées une seule fois.
+// La Base Adresse Nationale est gratuite et sans clé, mais ne connaît que les
+// adresses et les communes — pas les noms d'entreprise.
+async function _crmCoords(c, ville) {
+  if (!c) return null;
+  if (c.lat && c.lng) return { lat: c.lat, lng: c.lng };
+  const v = (ville || c.city || "").trim();
+  const q = [(c.address || "").trim(), (c.zip || "").trim(), v].filter(Boolean).join(" ");
+  if (!q) return null;
+  try {
+    const r = await fetch("https://api-adresse.data.gouv.fr/search/?limit=1&q=" + encodeURIComponent(q));
+    const j = await r.json();
+    const f = j.features && j.features[0];
+    if (!f) return null;
+    const coords = { lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0] };
+    try { await updateCompany(c.id, coords); Object.assign(c, coords); } catch (_) {}
+    return coords;
+  } catch (_) { return null; }
+}
+
+// Après chaque rendu : pose les photos de lieu sur les pastilles visibles.
+// IntersectionObserver → aucune requête pour les lignes hors écran.
+function _crmChargerLieux() {
+  const cibles = document.querySelectorAll(".crm-logo[data-lieu]:not([data-geo-fait])");
+  if (!cibles.length) return;
+  const traiter = async (el) => {
+    el.setAttribute("data-geo-fait", "1");
+    const lieu = el.getAttribute("data-lieu");
+    if (!lieu || !await _crmSvPourLieu(lieu)) return;
+    const t = Math.round(el.getBoundingClientRect().width) || 32;
+    const img = new Image();
+    img.className = "crm-geo";
+    img.alt = "";
+    img.src = _crmSvUrl(lieu, t * 2, t * 2);
+    img.onerror = () => img.remove();
+    el.appendChild(img);
+  };
+  if (!("IntersectionObserver" in window)) { cibles.forEach(traiter); return; }
+  const obs = new IntersectionObserver((entrees, o) => {
+    entrees.forEach(e => { if (e.isIntersecting) { o.unobserve(e.target); traiter(e.target); } });
+  }, { rootMargin: "200px" });
+  cibles.forEach(el => obs.observe(el));
+}
+
+// Enregistre la ville saisie dans le bandeau, crée la fiche entreprise au besoin.
+async function crmDefinirVille(dossierKey) {
+  const d = window._crm && window._crm.dossierByKey.get(dossierKey);
+  if (!d) return;
+  const ville = (document.getElementById("crm-lieu-ville") || {}).value;
+  if (!ville || !ville.trim()) { showToast("Indiquez la ville.", "error"); return; }
+  try {
+    // La ville saisie ici est explicite : on la pose nous-mêmes juste après,
+    // _crmEnsureCompany ne servant qu'à garantir l'existence de la fiche.
+    const id = await _crmEnsureCompany(d.nom, d.companyId);
+    if (!id) { showToast("Entreprise non identifiée.", "error"); return; }
+    await updateCompany(id, { city: ville.trim() });
+    showToast("Entreprise située à " + ville.trim());
+    await crmRefresh();
+    crmOpenDossier("c:" + id);
+  } catch (e) { showToast("Échec : " + (e.message || e), "error"); }
+}
+
+// Retrouve la ville des entreprises qui n'en ont pas, à partir des offres scannées :
+// l'offre d'origine portait le lieu, la fiche entreprise ne l'a jamais reçu.
+async function crmCompleterVilles() {
+  const btn = document.getElementById("crm-geo-completer");
+  if (btn) { btn.disabled = true; btn.textContent = "Recherche…"; }
+  const etat = document.getElementById("crm-geo-etat");
+  const dire = t => { if (etat) etat.textContent = t; };
+  try {
+    dire("Lecture des offres scannées…");
+    const offres = await crmGetJobOfferLieux(window._crmUser);
+    const parId = new Map(), parNom = new Map();
+    offres.forEach(o => {
+      const ville = (o.city || "").trim()
+        || (typeof _communeNameFromLocation === "function" ? _communeNameFromLocation(o.location) : "");
+      if (!ville) return;
+      const lieu = { city: ville, zip: (o.zip || "").trim() || null, lat: o.lat || null, lng: o.lng || null };
+      if (o.company_id && !parId.has(o.company_id)) parId.set(o.company_id, lieu);
+      const k = _crmNorm(o.company_name);
+      if (k && !parNom.has(k)) parNom.set(k, lieu);
+    });
+
+    const aFaire = window._crm.companies.filter(c => !c.city);
+    let ok = 0;
+    for (let i = 0; i < aFaire.length; i++) {
+      const c = aFaire[i];
+      const lieu = parId.get(c.id) || parNom.get(_crmNorm(c.name));
+      if (!lieu) continue;
+      const champs = { city: lieu.city };
+      if (lieu.zip && !c.zip) champs.zip = lieu.zip;
+      if (lieu.lat && lieu.lng && !c.lat) { champs.lat = lieu.lat; champs.lng = lieu.lng; }
+      try { await updateCompany(c.id, champs); Object.assign(c, champs); ok++; } catch (_) {}
+      if (ok % 10 === 0) dire(ok + " entreprise(s) située(s)…");
+    }
+    dire("");
+    showToast(ok
+      ? ok + " entreprise(s) située(s) sur " + aFaire.length + " sans ville"
+      : "Aucune ville trouvée dans les offres scannées");
+    if (ok) await crmRefresh();
+  } catch (e) {
+    dire("");
+    showToast("Échec : " + (e.message || e), "error");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "📍 Compléter les villes manquantes"; }
+  }
+}
+
+// Encart Paramètres : dit si les photos de lieu fonctionnent, et sinon quoi faire.
+async function crmGeoZone() {
+  const zone = document.getElementById("crm-geo-zone");
+  if (!zone) return;
+
+  const outil = `
+    <hr style="border:none;border-top:1px solid var(--border);margin:1rem 0">
+    <p style="font-weight:600;margin:0 0 .3rem">Villes manquantes</p>
+    <p style="color:var(--text-muted);font-size:.9rem;margin:0 0 .6rem">
+      Sans ville, une entreprise ne peut pas être située. Les offres que tu as scannées, elles,
+      portent le lieu : ce bouton le recopie sur les fiches entreprise qui n’en ont pas.</p>
+    <button class="btn btn-secondary btn-sm" id="crm-geo-completer"
+            onclick="crmCompleterVilles()">📍 Compléter les villes manquantes</button>
+    <span id="crm-geo-etat" style="margin-left:.6rem;font-size:.85rem;color:var(--text-muted)"></span>`;
+  const ok = await _crmSondeSv();
+  if (ok) {
+    zone.innerHTML = `<p style="color:var(--green);font-weight:600;margin:0 0 .35rem">✅ Photos de lieu actives</p>
+      <p style="color:var(--text-muted);font-size:.9rem;margin:0">
+        Chaque entreprise dont la <strong>ville</strong> est renseignée affiche sa photo Street View
+        dans « Mon suivi » et dans sa fiche.</p>` + outil;
+    return;
+  }
+  const facturation = /billing/i.test(window._crmSvErreur || "");
+  zone.innerHTML = `
+    <p style="font-weight:600;margin:0 0 .35rem">🗺️ Cartes actives — photos Street View indisponibles</p>
+    <p style="color:var(--text-muted);font-size:.9rem;margin:0 0 .6rem">
+      La fiche entreprise affiche une <strong>carte</strong> centrée sur l'adresse (gratuite, sans clé).
+      Les <strong>photos</strong> du lieu demandent Google Street View, qui refuse actuellement :<br>
+      <em>${_crmEsc(window._crmSvErreur || "raison inconnue")}</em></p>
+    ${facturation ? `<p style="font-size:.9rem;margin:0 0 .6rem">
+      Pour les activer : ouvrir la <strong>facturation</strong> sur le projet Google Cloud, puis activer
+      l'API <strong>« Street View Static API »</strong>. Google offre 200 $ d'usage par mois, très
+      au-delà de ce que l'application consomme — mais une carte bancaire est exigée.</p>
+      <a class="btn btn-secondary btn-sm" target="_blank" rel="noopener"
+         href="https://console.cloud.google.com/project/_/billing/enable">Ouvrir Google Cloud</a>` : ""}
+    <p style="color:var(--text-muted);font-size:.82rem;margin:.75rem 0 0">
+      ⚠️ Pense-bête : la clé Google Maps de <code>config.js</code> doit être restreinte à tes domaines
+      avant toute mise en ligne publique.</p>` + outil;
+}
+
+// Bandeau du lieu dans la fiche entreprise : photo si Google la fournit,
+// sinon carte centrée sur l'adresse (Leaflet + OpenStreetMap, gratuit).
+async function _crmRemplirLieu(d) {
+  const zone = document.getElementById("crm-lieu");
+  if (!zone || !d) return;
+  const c = d.companyId && window._crm ? window._crm.companies.find(x => x.id === d.companyId) : null;
+  const lieu = _crmLieuTexte(c, d.nom, d.city);
+  // Rien pour situer l'entreprise : on demande la ville sur place plutôt que
+  // de renvoyer l'utilisateur vers un autre écran.
+  if (!lieu && !(c && c.lat && c.lng)) {
+    zone.innerHTML = `
+      <div class="crm-lieu-saisie">
+        <label for="crm-lieu-ville">📍 Où se trouve cette entreprise ?</label>
+        <div class="crm-lieu-saisie-ligne">
+          <input type="text" id="crm-lieu-ville" placeholder="Ville" autocomplete="off"
+                 onkeydown="if(event.key==='Enter')crmDefinirVille('${_crmEsc(d.key)}')">
+          <button class="btn btn-primary btn-sm" onclick="crmDefinirVille('${_crmEsc(d.key)}')">Situer</button>
+        </div>
+      </div>`;
+    return;
+  }
+  const maps = lieu ? _crmMapsUrl(lieu) : _crmMapsUrl(c.lat + "," + c.lng);
+  const etiquette = lieu ? lieu.replace(/, France$/, "") : d.nom;
+
+  if (lieu && await _crmSvPourLieu(lieu)) {
+    zone.innerHTML = `<a class="crm-lieu-photo" href="${_crmEsc(maps)}" target="_blank" rel="noopener"
+        title="Ouvrir dans Google Maps">
+        <img src="${_crmEsc(_crmSvUrl(lieu, 640, 240))}" alt="Vue du lieu" loading="lazy">
+        <span class="crm-lieu-legende">📍 ${_crmEsc(etiquette)}</span>
+      </a>`;
+    return;
+  }
+
+  const coords = await _crmCoords(c, d.city);
+  if (!coords || typeof L === "undefined") {
+    zone.innerHTML = `<a class="crm-lieu-vide lien" href="${_crmEsc(maps)}" target="_blank" rel="noopener">
+      📍 ${_crmEsc(etiquette)} — voir sur Google Maps</a>`;
+    return;
+  }
+  zone.innerHTML = `<div class="crm-lieu-carte"><div id="crm-lieu-map"></div>
+      <a class="crm-lieu-legende lien" href="${_crmEsc(maps)}" target="_blank" rel="noopener"
+         title="Ouvrir dans Google Maps">📍 ${_crmEsc(etiquette)}</a></div>`;
+  try {
+    const map = L.map("crm-lieu-map", {
+      zoomControl: false, attributionControl: false, dragging: false,
+      scrollWheelZoom: false, doubleClickZoom: false, boxZoom: false, keyboard: false, tap: false,
+    }).setView([coords.lat, coords.lng], c && c.address ? 16 : 13);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19 }).addTo(map);
+    L.circleMarker([coords.lat, coords.lng], {
+      radius: 8, color: "#fff", weight: 3, fillColor: "#2563EB", fillOpacity: 1,
+    }).addTo(map);
+    setTimeout(() => map.invalidateSize(), 60);
+  } catch (_) {}
+}
+
+// ================================================================
+// SÉLECTION EN MASSE
+// ================================================================
+window._crmVisibleIds = [];   // ids affichés dans l'onglet courant
+window._crmLastSelIdx = -1;   // ancre pour le shift+clic
+
+function crmToggleSel(id, checked, evt) {
+  if (checked) window._crmSel.add(id); else window._crmSel.delete(id);
+  const idx = window._crmVisibleIds.indexOf(id);
+  // shift+clic : applique le même état à toute la plage depuis la dernière case.
+  if (evt && evt.shiftKey && window._crmLastSelIdx >= 0 && idx >= 0) {
+    const [a, b] = [window._crmLastSelIdx, idx].sort((x, y) => x - y);
+    for (let i = a; i <= b; i++) {
+      if (checked) window._crmSel.add(window._crmVisibleIds[i]);
+      else window._crmSel.delete(window._crmVisibleIds[i]);
+    }
+    _crmRenderList();
+    return;
+  }
+  window._crmLastSelIdx = idx;
+  const row = document.querySelector(`.crm-row[data-sel="${CSS.escape(id)}"]`);
+  if (row) row.classList.toggle("sel", checked);
+  _crmRenderFloatBar();
+  _crmSyncSelAllBox();
+}
+
+function crmSelAll(checked) {
+  if (checked) window._crmVisibleIds.forEach(id => window._crmSel.add(id));
+  else window._crmSel.clear();
+  _crmRenderList();
+}
+
+function _crmSyncSelAllBox() {
+  const box = document.getElementById("crm-selall");
+  if (!box) return;
+  const n = window._crmVisibleIds.filter(id => window._crmSel.has(id)).length;
+  box.checked = n > 0 && n === window._crmVisibleIds.length;
+  box.indeterminate = n > 0 && n < window._crmVisibleIds.length;
+}
+
+function _crmListHead(n) {
+  return `<div class="crm-listhead">
+    <label><input type="checkbox" id="crm-selall" onchange="crmSelAll(this.checked)"> Tout sélectionner</label>
+    <span>${n} ligne${n > 1 ? "s" : ""}</span>
+  </div>`;
+}
+
+
+// ================================================================
+// ACTIONS UNITAIRES
+// ================================================================
+function _crmGet(id) { return window._crm && window._crm.itemById.get(id); }
+function _crmRawId(id) { return id.slice(id.indexOf(":") + 1); }
+
+// « C'est fait » : une tâche se coche, un RDV se débriefe.
+async function crmFait(id) {
+  const it = _crmGet(id);
+  if (!it) return;
+  if (it.src === "appt") {
+    // Un RDV encore à venir que l'on coche « fait » est ramené à maintenant : sinon il
+    // resterait « planifié » et ne quitterait pas la liste À faire.
+    const futur = it.date && it.date > new Date();
+    crmEchangeForm(null, id, futur ? { date: new Date().toISOString() } : {});
+    return;
+  }
+  if (it.src !== "task") { showToast("Cet élément vient de l'historique importé.", "error"); return; }
+  try {
+    await updateTask(_crmRawId(id), { status: "done" });
+    showToast("Action terminée ✓");
+    await crmLoad(window._crmUser, true);
+    _crmRenderShell();
+    _simpleRedessiner();
+    crmApres(it.dossier, it.company);
+  } catch (e) { showToast("Échec : " + (e.message || e), "error"); }
+}
+
+async function crmReporter(id, jours) {
+  const it = _crmGet(id);
+  if (!it) return;
+  const base = it.date && it.date > new Date() ? new Date(it.date) : new Date();
+  base.setDate(base.getDate() + jours);
+  try {
+    if (it.src === "task") {
+      const t = await updateTask(_crmRawId(id), { due_date: base.toISOString() });
+      if (typeof _syncPushTask === "function") await _syncPushTask(t);
+    } else if (it.src === "appt") {
+      const a = await updateAppointment(_crmRawId(id), { scheduled_at: base.toISOString(), status: "scheduled" });
+      if (typeof _syncPushAppt === "function") await _syncPushAppt(a);
+    } else { showToast("Élément d'historique : non modifiable.", "error"); return; }
+    showToast("Reporté au " + _crmJour(base));
+    await crmRefresh();
+  } catch (e) { showToast("Échec : " + (e.message || e), "error"); }
+}
+
+async function crmSupprimer(id) {
+  const it = _crmGet(id);
+  if (!it) return;
+  if (it.legacy) { showToast("Élément d'historique : non supprimable ici.", "error"); return; }
+  if (!confirm("Supprimer « " + (it.titre || "cet élément") + " » ?")) return;
+  try {
+    if (it.src === "task") await deleteTask(_crmRawId(id));
+    else if (it.src === "appt") {
+      if (it.raw.google_event_id && typeof _syncDeleteAppt === "function") await _syncDeleteAppt(it.raw.google_event_id);
+      await deleteAppointment(_crmRawId(id));
+    }
+    showToast("Supprimé");
+    await crmRefresh();
+  } catch (e) { showToast("Échec : " + (e.message || e), "error"); }
+}
+
+// Crée une relance datée sur un dossier.
+async function crmRelancer(dossierKey, jours) {
+  const d = window._crm.dossierByKey.get(dossierKey);
+  if (!d) return;
+  if (!_crmDossierReel(d)) { showToast("Ces éléments ne sont rattachés à aucune entreprise.", "error"); return; }
+  try {
+    const companyId = await _crmEnsureCompany(d.nom, d.companyId);
+    const due = _crmPlusJours(jours);
+    const t = await createTask(window._crmUser, {
+      company_id: companyId,
+      title: "Relancer " + d.nom,
+      task_type: "relance",
+      due_date: due.toISOString(),
+      status: "todo",
+    });
+    if (typeof _syncPushTask === "function") await _syncPushTask(t);
+    showToast("Relance prévue le " + _crmJour(due));
+    await crmRefresh();
+  } catch (e) { showToast("Échec : " + (e.message || e), "error"); }
+}
+
+// ── Actions en masse ──────────────────────────────────────────
+async function crmBulk(action) {
+  const ids = Array.from(window._crmSel);
+  if (!ids.length) return;
+  if (action === "supprimer" && !confirm("Supprimer " + ids.length + " élément(s) ?")) return;
+  if (action === "classer" && !confirm("Classer " + ids.length + " dossier(s) sans suite ?")) return;
+
+  let ok = 0, ko = 0;
+  for (const id of ids) {
+    try {
+      if (id.startsWith("dos:")) {
+        const key = id.slice(4);
+        const d = window._crm.dossierByKey.get(key);
+        if (!d) { ko++; continue; }
+        if (!_crmDossierReel(d)) { ko++; continue; }
+        if (action === "relancer") { await _crmRelanceSilencieuse(d, 7); ok++; }
+        else if (action === "classer") {
+          const cid = await _crmEnsureCompany(d.nom, d.companyId);
+          await updateCompany(cid, { status: "closed" });
+          ok++;
+        }
+        continue;
+      }
+      const it = _crmGet(id);
+      if (!it || it.legacy) { ko++; continue; }
+      if (action === "reporter") {
+        const base = it.date && it.date > new Date() ? new Date(it.date) : new Date();
+        base.setDate(base.getDate() + 7);
+        if (it.src === "task") {
+          const t = await updateTask(_crmRawId(id), { due_date: base.toISOString() });
+          if (typeof _syncPushTask === "function") await _syncPushTask(t);
+        } else {
+          const a = await updateAppointment(_crmRawId(id), { scheduled_at: base.toISOString(), status: "scheduled" });
+          if (typeof _syncPushAppt === "function") await _syncPushAppt(a);
+        }
+        ok++;
+      } else if (action === "fait") {
+        if (it.src === "task") await updateTask(_crmRawId(id), { status: "done" });
+        else await updateAppointment(_crmRawId(id), { status: "done" });
+        ok++;
+      } else if (action === "supprimer") {
+        if (it.src === "task") await deleteTask(_crmRawId(id));
+        else {
+          if (it.raw.google_event_id && typeof _syncDeleteAppt === "function") await _syncDeleteAppt(it.raw.google_event_id);
+          await deleteAppointment(_crmRawId(id));
+        }
+        ok++;
+      }
+    } catch (_) { ko++; }
+  }
+  showToast(ok + " traité(s)" + (ko ? " · " + ko + " ignoré(s)" : ""), ko && !ok ? "error" : "success");
+  await crmRefresh();
+}
+
+async function _crmRelanceSilencieuse(d, jours) {
+  const companyId = await _crmEnsureCompany(d.nom, d.companyId);
+  const due = _crmPlusJours(jours);
+  const t = await createTask(window._crmUser, {
+    company_id: companyId, title: "Relancer " + d.nom,
+    task_type: "relance", due_date: due.toISOString(), status: "todo",
+  });
+  if (typeof _syncPushTask === "function") await _syncPushTask(t);
+}
+
+// Retrouve l'entreprise par son nom, la crée si elle n'existe pas encore.
+// Retrouve une entreprise par son nom.
+function _crmSociete(nom) {
+  const cible = _crmNorm(nom);
+  if (!cible || !window._crm) return null;
+  return window._crm.companies.find(c => _crmNorm(c.name) === cible) || null;
+}
+
+async function _crmEnsureCompany(nom, companyId, ville) {
+  const v = (ville || "").trim();
+  if (companyId) {
+    const c = window._crm.companies.find(x => x.id === companyId);
+    // La ville saisie complète la fiche si elle y manquait.
+    if (v && c && !c.city) { try { await updateCompany(companyId, { city: v }); c.city = v; } catch (_) {} }
+    return companyId;
+  }
+  const cible = _crmNorm(nom);
+  if (!cible) return null;
+  const hit = _crmSociete(nom);
+  if (hit) {
+    if (v && !hit.city) { try { await updateCompany(hit.id, { city: v }); hit.city = v; } catch (_) {} }
+    return hit.id;
+  }
+  const c = await createCompany(window._crmUser, {
+    name: nom, city: v || null, status: "prospect", source: "manuel",
+  });
+  window._crm.companies.push(c);
+  return c.id;
+}
+
+// ================================================================
+// FICHE DOSSIER (panneau latéral — ne change pas de page)
+// ================================================================
+function crmOpenDossier(key) {
+  const S = window._crm;
+  const d = S && S.dossierByKey.get(key);
+  if (!d) return;
+  window._crmDossier = key;
+
+  const contacts = S.contacts.filter(c => d.companyId && c.company_id === d.companyId);
+  const fil = d.items.slice().sort((a, b) =>
+    (b.date ? b.date.getTime() : 0) - (a.date ? a.date.getTime() : 0));
+
+  let panel = document.getElementById("crm-panel");
+  if (!panel) {
+    panel = document.createElement("div");
+    panel.id = "crm-panel";
+    document.body.appendChild(panel);
+  }
+  panel.innerHTML = `
+    <div class="crm-panel-back" onclick="crmCloseDossier()"></div>
+    <div class="crm-panel-box">
+      <div class="crm-panel-head">
+        ${_crmLogo(d.companyId, d.nom, 44)}
+        <div>
+          <h2>${_crmEsc(d.nom)}</h2>
+          <p>${_crmEsc([d.city, d.poste].filter(Boolean).join(" · ")) || "&nbsp;"}</p>
+        </div>
+        <div class="crm-panel-head-act">
+          <button class="crm-panel-close" onclick="crmCompanyForm('${_crmEsc(key)}')"
+                  title="Modifier la fiche entreprise">✏️</button>
+          <button class="crm-panel-close" onclick="crmCloseDossier()" title="Fermer">✕</button>
+        </div>
+      </div>
+
+      <div class="crm-panel-contacts">
+        ${contacts.map(c => `<div class="crm-contact">
+            <strong>${_crmEsc(c.full_name || "Contact")}</strong>
+            ${c.role ? `<span>${_crmEsc(c.role)}</span>` : ""}
+            ${c.phone ? `<a href="tel:${_crmEsc(c.phone)}">📞 ${_crmEsc(c.phone)}</a>` : ""}
+            ${c.email ? `<a href="mailto:${_crmEsc(c.email)}">✉️ ${_crmEsc(c.email)}</a>` : ""}
+            <button class="crm-fil-edit" title="Modifier ce contact"
+                    onclick="crmContactForm('${_crmEsc(d.companyId || "")}','${_crmEsc(c.id)}')">✏️</button>
+          </div>`).join("")}
+        <button class="btn btn-ghost btn-sm" onclick="crmContactForm('${_crmEsc(d.companyId || "")}')">
+          ＋ Ajouter un contact</button>
+      </div>
+
+      <div id="crm-lieu" class="crm-lieu"></div>
+
+      <div class="crm-panel-actions">
+        <button class="btn btn-primary btn-sm" onclick="crmEchangeForm('${_crmEsc(key)}')">＋ Échange</button>
+        <button class="btn btn-secondary btn-sm" onclick="crmActionForm('${_crmEsc(key)}')">＋ Action à faire</button>
+      </div>
+
+      ${_simpleBlocStatut(d)}
+
+      ${d.prochaine ? `<div class="crm-panel-next">
+          ➡️ Prochaine action : <strong>${_crmEsc(d.prochaine.titre)}</strong>
+          — ${_crmJour(d.prochaine.date)} <span class="crm-row-rel">${_crmIlYA(d.prochaine.date)}</span>
+        </div>` : `<div class="crm-panel-next vide">⚠️ Rien de prévu sur ce dossier</div>`}
+
+      <div class="crm-panel-fil">
+        <div class="crm-panel-fil-titre">Tout l'historique (${fil.length})</div>
+        ${fil.length ? fil.map(_crmFilItem).join("") : `<p class="crm-muted">Aucun échange enregistré.</p>`}
+      </div>
+    </div>`;
+  panel.classList.add("open");
+  document.body.classList.add("crm-panel-open");
+  _crmChargerLieux();
+  _crmRemplirLieu(d);
+}
+
+function crmCloseDossier() {
+  const p = document.getElementById("crm-panel");
+  if (p) p.classList.remove("open");
+  document.body.classList.remove("crm-panel-open");
+  window._crmDossier = null;
+}
+
+function _crmFilItem(it) {
+  const c   = CRM_CANAL[it.canal] || CRM_CANAL.autre;
+  const res = it.resultat ? CRM_RESULTAT[it.resultat] : null;
+  const todo = it.bucket === "todo";
+  return `
+  <div class="crm-fil ${todo ? "todo" : ""}">
+    <div class="crm-fil-date">${_crmJourCourt(it.date)}</div>
+    <div class="crm-fil-body">
+      <div class="crm-fil-titre">${c.emoji} ${_crmEsc(it.titre)}
+        ${_crmBtnEdit(it, false)}
+        ${it.qui ? `<span class="crm-tag">👤 ${_crmEsc(it.qui)}</span>` : ""}
+        ${todo ? `<span class="crm-tag warn">à faire</span>` : ""}
+        ${res ? `<span class="crm-tag" style="color:${res.color}">${res.emoji} ${res.label}</span>` : ""}
+        ${it.legacy ? `<span class="crm-tag old">ancien</span>` : ""}
+      </div>
+      ${it.resume ? `<div class="crm-fil-note">${_crmEsc(it.resume)}</div>` : ""}
+      ${it.url ? `<a class="crm-fil-lien" href="${_crmEsc(it.url)}" target="_blank" rel="noopener">🔗 Voir l'offre</a>` : ""}
+    </div>
+  </div>`;
+}
+
+// ================================================================
+// FORMULAIRE 1 — « Échange » : sert à CRÉER et à CORRIGER
+// ================================================================
+// Un seul écran pour tout : appel, email, RDV, visite, candidature.
+// Appelé sans itemId → création. Avec itemId → modification du même échange
+// (y compris le débrief d'un RDV passé : la date étant passée, il devient « fait »).
+
+// Liste des canaux proposés : les 5 habituels, plus celui de l'échange en cours
+// s'il vient d'ailleurs (appel reçu, email reçu, salon…) pour ne pas l'écraser.
+function _crmChoixCanaux(canalActuel) {
+  const base = CRM_ECHANGE_CHOIX.slice();
+  if (canalActuel && !base.some(c => c.key === canalActuel)) {
+    const meta = CRM_CANAL[canalActuel] || CRM_CANAL.autre;
+    base.push({ key: canalActuel, emoji: meta.emoji, label: meta.label, channel: "autre" });
+  }
+  return base;
+}
+
+function crmEchangeForm(dossierKey, itemId, opts = {}) {
+  const S = window._crm;
+  if (!S) return;
+
+  const it = itemId ? _crmGet(itemId) : null;
+  if (it && it.legacy) { showToast("Élément d'historique : non modifiable.", "error"); return; }
+  if (it && it.src !== "appt") { crmActionForm(null, it.id); return; }
+  const edition = !!it;
+
+  const d = dossierKey ? S.dossierByKey.get(dossierKey)
+          : (it ? S.dossierByKey.get(it.dossier) : null);
+  const quand  = opts.date ? new Date(opts.date) : ((it && it.date) ? it.date : new Date());
+  const p      = n => String(n).padStart(2, "0");
+  const canal  = it ? it.canal : (opts.canal || CRM_ECHANGE_CHOIX[0].key);
+  const choix  = _crmChoixCanaux(canal);
+  const raw    = it ? (it.raw || {}) : {};
+  const nomSoc = it ? it.company : (d ? d.nom : (opts.company || ""));
+  const socInit = _crmSociete(nomSoc);
+  const villeInit = (socInit && socInit.city) || (d ? d.city : "") || "";
+
+  // Interlocuteurs déjà liés à cet échange.
+  const liesNoms = (raw.appointment_contacts || [])
+    .map(ac => ac.contacts && ac.contacts.full_name).filter(Boolean).join(", ");
+
+  showModal(`
+    <div class="crm-form">
+      <h2>${edition ? "Modifier l'échange" : "＋ Échange"}</h2>
+      <p class="crm-muted">${edition
+        ? "Corrigez ce que vous voulez, puis enregistrez."
+        : "Ce qui s'est passé — peu importe le canal."}</p>
+
+      <label>Quand</label>
+      <div class="crm-2col">
+        <input type="date" id="crm-e-date" value="${_crmDateInput(quand)}">
+        <input type="time" id="crm-e-heure" value="${p(quand.getHours())}:${p(quand.getMinutes())}">
+      </div>
+
+      <label>Avec qui / quelle entreprise</label>
+      <input type="text" id="crm-e-societe" list="crm-societes" autocomplete="off"
+             placeholder="Nom de l'entreprise" value="${_crmEsc(nomSoc)}">
+      <datalist id="crm-societes">
+        ${S.companies.slice(0, 800).map(c => `<option value="${_crmEsc(c.name)}"></option>`).join("")}
+      </datalist>
+
+      <label>Ville <span class="crm-opt">— situe l'entreprise et permet d'en voir le lieu</span></label>
+      <input type="text" id="crm-e-ville" autocomplete="off" placeholder="ex : Pérols"
+             value="${_crmEsc(villeInit)}">
+
+      <label>Personne rencontrée <span class="crm-opt">(facultatif — créée si elle n'existe pas)</span></label>
+      <input type="text" id="crm-e-contact" list="crm-contacts" autocomplete="off"
+             placeholder="Prénom Nom de l'interlocuteur" value="${_crmEsc(liesNoms)}">
+      <datalist id="crm-contacts">
+        ${S.contacts.slice(0, 800).map(c => `<option value="${_crmEsc(c.full_name || "")}"></option>`).join("")}
+      </datalist>
+
+      <label>Comment</label>
+      <div class="crm-choix" id="crm-e-canal">
+        ${choix.map(ch => `
+          <button type="button" class="crm-choix-btn ${ch.key === canal ? "on" : ""}" data-k="${ch.key}"
+                  onclick="_crmPickCanal('${ch.key}')">${ch.emoji} ${ch.label}</button>`).join("")}
+      </div>
+
+      <label>Objet <span class="crm-opt">(poste, sujet — facultatif)</span></label>
+      <input type="text" id="crm-e-objet" placeholder="ex : Chef d'équipe logistique"
+             value="${_crmEsc(it ? it.titre : "")}">
+
+      <div id="crm-e-url-bloc" ${canal === "candidature" ? "" : "hidden"}>
+        <label>Lien de l'annonce</label>
+        <input type="text" id="crm-e-url" placeholder="https://…" value="${_crmEsc(raw.job_url || "")}">
+      </div>
+
+      <label>Ce qui s'est dit</label>
+      <textarea id="crm-e-notes" rows="4"
+        placeholder="Le compte-rendu, en clair. C'est ce que vous relirez avant le prochain contact.">${_crmEsc(raw.notes || "")}</textarea>
+
+      <label>Résultat</label>
+      <div class="crm-choix" id="crm-e-res">
+        <button type="button" class="crm-choix-btn ${it && it.resultat ? "" : "on"}" data-k=""
+                onclick="_crmPickRes('')">— Aucun</button>
+        ${Object.keys(CRM_RESULTAT).map(k => `
+          <button type="button" class="crm-choix-btn ${it && it.resultat === k ? "on" : ""}" data-k="${k}"
+                  onclick="_crmPickRes('${k}')">${CRM_RESULTAT[k].emoji} ${CRM_RESULTAT[k].label}</button>`).join("")}
+      </div>
+
+      <div class="crm-apres">
+        <label>Et après ?</label>
+        <div class="crm-choix" id="crm-e-suite">
+          <button type="button" class="crm-choix-btn on" data-k="rien"    onclick="_crmPickSuite('rien')">Rien pour l'instant</button>
+          <button type="button" class="crm-choix-btn"    data-k="relance" onclick="_crmPickSuite('relance')">⏰ Relancer</button>
+          <button type="button" class="crm-choix-btn"    data-k="rdv"     onclick="_crmPickSuite('rdv')">🤝 Prévoir un RDV</button>
+        </div>
+        <div id="crm-e-suite-champs" hidden>
+          <div class="crm-2col">
+            <input type="date" id="crm-e-suite-date" value="${_crmDateInput(_crmPlusJours(7))}">
+            <input type="time" id="crm-e-suite-heure" value="09:00">
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        ${edition ? `<button class="btn btn-danger" style="margin-right:auto"
+                       onclick="crmSupprimerDepuisForm('${_crmEsc(itemId)}')">Supprimer</button>` : ""}
+        <button class="btn btn-secondary" onclick="closeModal()">Annuler</button>
+        <button class="btn btn-primary" id="crm-e-save" onclick="crmEchangeSave()">Enregistrer</button>
+      </div>
+    </div>`);
+
+  window._crmForm = {
+    canal, res: it ? (it.resultat || "") : "", suite: "rien",
+    itemId: edition ? itemId : null,
+  };
+  setTimeout(() => {
+    const el = document.getElementById(edition ? "crm-e-notes" : "crm-e-societe");
+    if (el && (edition || !d)) el.focus();
+  }, 60);
+}
+
+function _crmPickBtn(containerId, key) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.querySelectorAll(".crm-choix-btn").forEach(b => b.classList.toggle("on", b.dataset.k === key));
+}
+function _crmPickCanal(k) {
+  window._crmForm.canal = k;
+  _crmPickBtn("crm-e-canal", k);
+  // Le lien de l'annonce n'a de sens que pour une candidature.
+  const bloc = document.getElementById("crm-e-url-bloc");
+  if (bloc) bloc.hidden = (k !== "candidature");
+}
+function _crmPickRes(k)   { window._crmForm.res   = k; _crmPickBtn("crm-e-res", k); }
+function _crmPickSuite(k) {
+  window._crmForm.suite = k;
+  _crmPickBtn("crm-e-suite", k);
+  const ch = document.getElementById("crm-e-suite-champs");
+  if (ch) ch.hidden = (k === "rien");
+}
+
+function _crmLireDateHeure(idDate, idHeure) {
+  const d = document.getElementById(idDate);
+  const h = document.getElementById(idHeure);
+  if (!d || !d.value) return null;
+  const [Y, M, J] = d.value.split("-").map(Number);
+  const [hh, mm] = (h && h.value ? h.value : "09:00").split(":").map(Number);
+  return new Date(Y, M - 1, J, hh || 0, mm || 0, 0, 0);
+}
+
+function _crmVal(id) {
+  const el = document.getElementById(id);
+  return el ? (el.value || "").trim() : "";
+}
+
+// Retrouve les contacts saisis (séparés par des virgules), en créant ceux qui manquent.
+async function _crmResoudreContacts(saisie, companyId) {
+  const noms = String(saisie || "").split(",").map(s => s.trim()).filter(Boolean);
+  const ids = [];
+  for (const nom of noms) {
+    const cible = _crmNorm(nom);
+    let hit = window._crm.contacts.find(c => _crmNorm(c.full_name) === cible
+      && (!companyId || !c.company_id || c.company_id === companyId));
+    if (!hit) {
+      hit = await createContact(window._crmUser, { company_id: companyId || null, full_name: nom });
+      window._crm.contacts.push(hit);
+    }
+    ids.push(hit.id);
+  }
+  return ids;
+}
+
+async function crmEchangeSave() {
+  const F = window._crmForm || {};
+  const nom = _crmVal("crm-e-societe");
+  if (!nom) { showToast("Indiquez au moins l'entreprise.", "error"); return; }
+  const ville = _crmVal("crm-e-ville");
+  if (!ville) {
+    showToast("Indiquez la ville : c'est elle qui situe l'entreprise.", "error");
+    const el = document.getElementById("crm-e-ville"); if (el) el.focus();
+    return;
+  }
+  const quand = _crmLireDateHeure("crm-e-date", "crm-e-heure") || new Date();
+  const objet = _crmVal("crm-e-objet");
+  const notes = _crmVal("crm-e-notes");
+  const url   = _crmVal("crm-e-url");
+  const qui   = _crmVal("crm-e-contact");
+  const choix = _crmChoixCanaux(F.canal).find(c => c.key === F.canal) || CRM_ECHANGE_CHOIX[0];
+
+  const btn = document.getElementById("crm-e-save");
+  if (btn) { btn.disabled = true; btn.textContent = "Enregistrement…"; }
+
+  try {
+    const companyId  = await _crmEnsureCompany(nom, null, ville);
+    const contactIds = await _crmResoudreContacts(qui, companyId);
+    const champs = {
+      company_id:   companyId,
+      title:        objet || (CRM_CANAL[choix.key] || CRM_CANAL.autre).label,
+      appt_type:    choix.key,
+      channel:      choix.channel,
+      scheduled_at: quand.toISOString(),
+      // Un échange daté dans le futur reste planifié ; daté dans le passé, il est fait.
+      status:       quand > new Date() ? "scheduled" : "done",
+      result:       F.res || null,
+      notes:        notes || null,
+      job_url:      choix.key === "candidature" ? (url || null) : null,
+    };
+    // Nouvelle candidature : statut « envoyée » (v1.25).
+    const nouvelleCand = !F.itemId && choix.key === "candidature";
+    if (nouvelleCand) champs.cand_status = "envoyee";
+
+    const appt = F.itemId
+      ? await updateAppointment(_crmRawId(F.itemId), champs, contactIds)
+      : await createAppointment(window._crmUser, champs, contactIds);
+    if (typeof _syncPushAppt === "function") await _syncPushAppt(appt);
+
+    // « Et après ? »
+    if (F.suite === "relance" || F.suite === "rdv") {
+      const suiteDate = _crmLireDateHeure("crm-e-suite-date", "crm-e-suite-heure") || _crmPlusJours(7);
+      if (F.suite === "relance") {
+        const t = await createTask(window._crmUser, {
+          company_id: companyId, title: "Relancer " + nom,
+          task_type: "relance", due_date: suiteDate.toISOString(), status: "todo",
+        });
+        if (typeof _syncPushTask === "function") await _syncPushTask(t);
+      } else {
+        const r = await createAppointment(window._crmUser, {
+          company_id: companyId, title: objet ? ("RDV — " + objet) : ("RDV " + nom),
+          appt_type: "entretien", channel: "en_personne",
+          scheduled_at: suiteDate.toISOString(), status: "scheduled",
+        }, contactIds);
+        if (typeof _syncPushAppt === "function") await _syncPushAppt(r);
+      }
+    } else if (nouvelleCand) {
+      // Relance automatique à J+10 après l'envoi (v1.25).
+      const due = new Date(quand); due.setDate(due.getDate() + CRM_RELANCE_JOURS); due.setHours(9, 0, 0, 0);
+      await createTask(window._crmUser, {
+        company_id: companyId, appointment_id: appt.id, title: "Relancer " + nom,
+        task_type: "relance", due_date: due.toISOString(), status: "todo",
+      });
+    }
+
+    closeModal();
+    showToast(F.itemId ? "Échange modifié ✓" : "Échange enregistré ✓");
+    await crmRefresh();
+    if (window._crmDossier) crmOpenDossier(window._crmDossier);
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = "Enregistrer"; }
+    showToast("Échec : " + (e.message || e), "error");
+  }
+}
+
+// Supprimer depuis le formulaire ouvert (ferme la modale d'abord).
+async function crmSupprimerDepuisForm(id) {
+  closeModal();
+  await crmSupprimer(id);
+}
+
+// ================================================================
+// FORMULAIRE 2 — « Action à faire » : créer et corriger
+// ================================================================
+function crmActionForm(dossierKey, itemId, opts = {}) {
+  const S = window._crm;
+  if (!S) return;
+
+  const it = itemId ? _crmGet(itemId) : null;
+  if (it && (it.legacy || it.src !== "task")) {
+    showToast("Cet élément se modifie depuis le formulaire Échange.", "error"); return;
+  }
+  const edition = !!it;
+  const d = dossierKey ? S.dossierByKey.get(dossierKey)
+          : (it ? S.dossierByKey.get(it.dossier) : null);
+  const quand = (it && it.date) ? it.date : (opts.date ? new Date(opts.date) : _crmPlusJours(1));
+  const p = n => String(n).padStart(2, "0");
+  const raw = it ? (it.raw || {}) : {};
+  const socA = _crmSociete(it ? it.company : (d ? d.nom : (opts.company || "")));
+  const villeInitA = (socA && socA.city) || (d ? d.city : "") || "";
+
+  showModal(`
+    <div class="crm-form">
+      <h2>${edition ? "Modifier l'action" : "＋ Action à faire"}</h2>
+      <p class="crm-muted">Trois champs, pas un de plus.</p>
+
+      <label>Quoi</label>
+      <input type="text" id="crm-a-titre" placeholder="ex : Rappeler le responsable d'atelier"
+             value="${_crmEsc(it ? it.titre : "")}">
+
+      <label>Quand</label>
+      <div class="crm-2col">
+        <input type="date" id="crm-a-date" value="${_crmDateInput(quand)}">
+        <input type="time" id="crm-a-heure" value="${p(quand.getHours())}:${p(quand.getMinutes())}">
+      </div>
+
+      <label>Pour quelle entreprise <span class="crm-opt">(facultatif)</span></label>
+      <input type="text" id="crm-a-societe" list="crm-societes-a" autocomplete="off"
+             value="${_crmEsc(it ? it.company : (d ? d.nom : (opts.company || "")))}" placeholder="Nom de l'entreprise">
+      <datalist id="crm-societes-a">
+        ${S.companies.slice(0, 800).map(c => `<option value="${_crmEsc(c.name)}"></option>`).join("")}
+      </datalist>
+
+      <label>Ville <span class="crm-opt">(facultatif)</span></label>
+      <input type="text" id="crm-a-ville" autocomplete="off" placeholder="ex : Pérols"
+             value="${_crmEsc(villeInitA)}">
+
+      <label>Note <span class="crm-opt">(facultatif)</span></label>
+      <textarea id="crm-a-notes" rows="2">${_crmEsc(raw.notes || "")}</textarea>
+
+      <div class="modal-actions">
+        ${edition ? `<button class="btn btn-danger" style="margin-right:auto"
+                       onclick="crmSupprimerDepuisForm('${_crmEsc(itemId)}')">Supprimer</button>` : ""}
+        <button class="btn btn-secondary" onclick="closeModal()">Annuler</button>
+        <button class="btn btn-primary" id="crm-a-save"
+                onclick="crmActionSave(${edition ? `'${_crmEsc(itemId)}'` : "null"})">Enregistrer</button>
+      </div>
+    </div>`);
+  setTimeout(() => { const el = document.getElementById("crm-a-titre"); if (el) el.focus(); }, 60);
+}
+
+async function crmActionSave(itemId) {
+  const titre = _crmVal("crm-a-titre");
+  if (!titre) { showToast("Indiquez ce qu'il y a à faire.", "error"); return; }
+  const quand = _crmLireDateHeure("crm-a-date", "crm-a-heure") || _crmPlusJours(1);
+  const nom   = _crmVal("crm-a-societe");
+  const notes = _crmVal("crm-a-notes");
+  const btn   = document.getElementById("crm-a-save");
+  if (btn) { btn.disabled = true; btn.textContent = "Enregistrement…"; }
+  try {
+    const companyId = nom ? await _crmEnsureCompany(nom, null, _crmVal("crm-a-ville")) : null;
+    const champs = {
+      company_id: companyId, title: titre, due_date: quand.toISOString(),
+      notes: notes || null,
+    };
+    const t = itemId
+      ? await updateTask(_crmRawId(itemId), champs)
+      : await createTask(window._crmUser, Object.assign({ task_type: "autre", status: "todo" }, champs));
+    if (typeof _syncPushTask === "function") await _syncPushTask(t);
+    closeModal();
+    showToast(itemId ? "Action modifiée ✓" : "Action ajoutée ✓");
+    await crmRefresh();
+    if (window._crmDossier) crmOpenDossier(window._crmDossier);
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = "Enregistrer"; }
+    showToast("Échec : " + (e.message || e), "error");
+  }
+}
+
+// ================================================================
+// FICHE ENTREPRISE — modification, contacts, fusion des doublons
+// ================================================================
+function crmCompanyForm(dossierKey) {
+  const S = window._crm;
+  const d = S && S.dossierByKey.get(dossierKey);
+  if (!d) return;
+  const c = d.companyId ? (S.companies.find(x => x.id === d.companyId) || {}) : { name: d.nom };
+  const STATUTS = [
+    { v: "prospect", l: "Piste" }, { v: "active", l: "En cours" },
+    { v: "dormant", l: "En veille" }, { v: "closed", l: "Classée" },
+  ];
+  showModal(`
+    <div class="crm-form">
+      <h2>Fiche entreprise</h2>
+      <p class="crm-muted">${d.companyId ? "" : "Cette entreprise n'existe pas encore en fiche : elle sera créée."}</p>
+
+      <label>Nom</label>
+      <input type="text" id="crm-c-nom" value="${_crmEsc(c.name || d.nom)}">
+
+      <div class="crm-2col eq">
+        <div><label>Ville</label><input type="text" id="crm-c-ville" value="${_crmEsc(c.city || "")}"></div>
+        <div><label>Statut</label>
+          <select id="crm-c-statut">
+            ${STATUTS.map(s => `<option value="${s.v}" ${(c.status || "prospect") === s.v ? "selected" : ""}>${s.l}</option>`).join("")}
+          </select>
+        </div>
+      </div>
+
+      <label>Adresse</label>
+      <input type="text" id="crm-c-adresse" value="${_crmEsc(c.address || "")}">
+
+      <div class="crm-2col eq">
+        <div><label>Téléphone</label><input type="text" id="crm-c-tel" value="${_crmEsc(c.phone || "")}"></div>
+        <div><label>Email</label><input type="text" id="crm-c-mail" value="${_crmEsc(c.email || "")}"></div>
+      </div>
+
+      <label>Site web
+        <span class="crm-opt">— c'est lui qui fait apparaître le logo de l'entreprise</span>
+      </label>
+      <input type="text" id="crm-c-site" value="${_crmEsc(c.website || "")}"
+             placeholder="exemple.fr">
+      <a class="crm-lien-aide" target="_blank" rel="noopener"
+         href="https://www.google.com/search?q=${encodeURIComponent((c.name || d.nom) + " site officiel")}">
+        🔎 Chercher le site de ${_crmEsc(c.name || d.nom)}</a>
+
+      <label>Notes</label>
+      <textarea id="crm-c-notes" rows="3">${_crmEsc(c.notes || "")}</textarea>
+
+      ${d.companyId ? `
+      <div class="crm-apres">
+        <label>Doublon ?</label>
+        <p class="crm-muted" style="margin:.2rem 0 .6rem">
+          Si cette entreprise existe en double, fusionnez les deux fiches : échanges, actions et
+          contacts sont regroupés, rien n'est perdu.</p>
+        <button class="btn btn-secondary btn-sm" onclick="crmMergeForm('${_crmEsc(dossierKey)}')">
+          🔗 Fusionner avec une autre fiche…</button>
+      </div>` : ""}
+
+      <div class="modal-actions">
+        <button class="btn btn-secondary" onclick="closeModal()">Annuler</button>
+        <button class="btn btn-primary" id="crm-c-save"
+                onclick="crmCompanySave('${_crmEsc(dossierKey)}')">Enregistrer</button>
+      </div>
+    </div>`);
+}
+
+async function crmCompanySave(dossierKey) {
+  const S = window._crm;
+  const d = S.dossierByKey.get(dossierKey);
+  if (!d) return;
+  const nom = _crmVal("crm-c-nom");
+  if (!nom) { showToast("Le nom est obligatoire.", "error"); return; }
+  const champs = {
+    name: nom,
+    city:    _crmVal("crm-c-ville")   || null,
+    address: _crmVal("crm-c-adresse") || null,
+    phone:   _crmVal("crm-c-tel")     || null,
+    email:   _crmVal("crm-c-mail")    || null,
+    website: _crmVal("crm-c-site")    || null,
+    notes:   _crmVal("crm-c-notes")   || null,
+    status:  (document.getElementById("crm-c-statut") || {}).value || "prospect",
+  };
+  const btn = document.getElementById("crm-c-save");
+  if (btn) { btn.disabled = true; btn.textContent = "Enregistrement…"; }
+  try {
+    let id = d.companyId;
+    if (id) await updateCompany(id, champs);
+    else id = (await createCompany(window._crmUser, champs)).id;
+    closeModal();
+    showToast("Fiche enregistrée ✓");
+    await crmRefresh();
+    crmOpenDossier("c:" + id);
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = "Enregistrer"; }
+    showToast("Échec : " + (e.message || e), "error");
+  }
+}
+
+// ── Contacts de l'entreprise ──────────────────────────────────
+function crmContactForm(companyId, contactId) {
+  const S = window._crm;
+  const c = contactId ? (S.contacts.find(x => x.id === contactId) || {}) : {};
+  showModal(`
+    <div class="crm-form">
+      <h2>${contactId ? "Modifier le contact" : "＋ Contact"}</h2>
+      <label>Nom</label>
+      <input type="text" id="crm-k-nom" value="${_crmEsc(c.full_name || "")}" placeholder="Prénom Nom">
+      <label>Fonction <span class="crm-opt">(facultatif)</span></label>
+      <input type="text" id="crm-k-role" value="${_crmEsc(c.role || "")}" placeholder="ex : Responsable d'exploitation">
+      <div class="crm-2col eq">
+        <div><label>Téléphone</label><input type="text" id="crm-k-tel" value="${_crmEsc(c.phone || "")}"></div>
+        <div><label>Email</label><input type="text" id="crm-k-mail" value="${_crmEsc(c.email || "")}"></div>
+      </div>
+      <label>Notes <span class="crm-opt">(facultatif)</span></label>
+      <textarea id="crm-k-notes" rows="2">${_crmEsc(c.notes || "")}</textarea>
+      <div class="modal-actions">
+        ${contactId ? `<button class="btn btn-danger" style="margin-right:auto"
+                         onclick="crmContactDelete('${_crmEsc(contactId)}')">Supprimer</button>` : ""}
+        <button class="btn btn-secondary" onclick="closeModal()">Annuler</button>
+        <button class="btn btn-primary" id="crm-k-save"
+                onclick="crmContactSave('${_crmEsc(companyId || "")}', ${contactId ? `'${_crmEsc(contactId)}'` : "null"})">Enregistrer</button>
+      </div>
+    </div>`);
+  setTimeout(() => { const el = document.getElementById("crm-k-nom"); if (el) el.focus(); }, 60);
+}
+
+async function crmContactSave(companyId, contactId) {
+  const nom = _crmVal("crm-k-nom");
+  if (!nom) { showToast("Indiquez au moins un nom.", "error"); return; }
+  const champs = {
+    company_id: companyId || null, full_name: nom,
+    role:  _crmVal("crm-k-role")  || null,
+    phone: _crmVal("crm-k-tel")   || null,
+    email: _crmVal("crm-k-mail")  || null,
+    notes: _crmVal("crm-k-notes") || null,
+  };
+  const btn = document.getElementById("crm-k-save");
+  if (btn) { btn.disabled = true; btn.textContent = "Enregistrement…"; }
+  try {
+    if (contactId) await updateContact(contactId, champs);
+    else await createContact(window._crmUser, champs);
+    closeModal();
+    showToast("Contact enregistré ✓");
+    await crmRefresh();
+    if (window._crmDossier) crmOpenDossier(window._crmDossier);
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = "Enregistrer"; }
+    showToast("Échec : " + (e.message || e), "error");
+  }
+}
+
+async function crmContactDelete(contactId) {
+  if (!confirm("Supprimer ce contact ?")) return;
+  try {
+    await deleteContact(contactId);
+    closeModal();
+    showToast("Contact supprimé");
+    await crmRefresh();
+    if (window._crmDossier) crmOpenDossier(window._crmDossier);
+  } catch (e) { showToast("Échec : " + (e.message || e), "error"); }
+}
+
+// ── Fusion de deux fiches entreprise ──────────────────────────
+function crmMergeForm(dossierKey) {
+  const S = window._crm;
+  const d = S.dossierByKey.get(dossierKey);
+  if (!d || !d.companyId) return;
+  const autres = S.companies
+    .filter(c => c.id !== d.companyId)
+    .sort((a, b) => (a.name || "").localeCompare(b.name || "", "fr"));
+  showModal(`
+    <div class="crm-form">
+      <h2>Fusionner deux fiches</h2>
+      <p class="crm-muted">Tout ce qui est rattaché à <strong>${_crmEsc(d.nom)}</strong>
+         (échanges, actions, contacts, offres) sera déplacé vers la fiche choisie,
+         puis <strong>${_crmEsc(d.nom)}</strong> sera supprimée. Aucun échange n'est perdu.</p>
+
+      <label>Garder cette fiche</label>
+      <select id="crm-m-cible">
+        <option value="">— Choisir l'entreprise à conserver —</option>
+        ${autres.map(c => `<option value="${c.id}">${_crmEsc(c.name)}${c.city ? " — " + _crmEsc(c.city) : ""}</option>`).join("")}
+      </select>
+
+      <div class="modal-actions">
+        <button class="btn btn-secondary" onclick="crmCompanyForm('${_crmEsc(dossierKey)}')">‹ Retour</button>
+        <button class="btn btn-primary" id="crm-m-save"
+                onclick="crmMergeDo('${_crmEsc(d.companyId)}')">Fusionner</button>
+      </div>
+    </div>`);
+}
+
+async function crmMergeDo(sourceId) {
+  const cible = (document.getElementById("crm-m-cible") || {}).value;
+  if (!cible) { showToast("Choisissez la fiche à conserver.", "error"); return; }
+  const S = window._crm;
+  const src = S.companies.find(c => c.id === sourceId);
+  const dst = S.companies.find(c => c.id === cible);
+  if (!confirm(`Déplacer tout le contenu de « ${src ? src.name : ""} » vers « ${dst ? dst.name : ""} » puis supprimer la première fiche ?`)) return;
+  const btn = document.getElementById("crm-m-save");
+  if (btn) { btn.disabled = true; btn.textContent = "Fusion…"; }
+  try {
+    const n = await crmMergeCompanies(sourceId, cible);
+    closeModal();
+    showToast(`Fusion faite : ${n.appointments} échange(s), ${n.tasks} action(s), ${n.contacts} contact(s) déplacé(s)`);
+    await crmRefresh();
+    crmOpenDossier("c:" + cible);
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = "Fusionner"; }
+    showToast("Échec : " + (e.message || e), "error");
+  }
+}
+
+// Mini-question posée juste après avoir coché une action.
+function crmApres(dossierKey, nom) {
+  showModal(`
+    <div class="crm-form">
+      <h2>Et après ?</h2>
+      <p class="crm-muted">${_crmEsc(nom || "")}</p>
+      <div class="crm-apres-choix">
+        <button class="btn btn-secondary" onclick="closeModal()">Rien pour l'instant</button>
+        <button class="btn btn-primary" onclick="closeModal();crmRelancer('${_crmEsc(dossierKey)}',7)">⏰ Relancer dans 7 jours</button>
+        <button class="btn btn-primary" onclick="closeModal();crmEchangeForm('${_crmEsc(dossierKey)}')">🤝 Noter un échange</button>
+      </div>
+    </div>`);
+}
+
+
+// ================================================================
+// BOUTON ＋ (FAB) ET MENU LATÉRAL
+// ================================================================
+
+// Menu du bouton ＋ : deux entrées, plus les anciens formulaires en secours.
+async function crmAddMenu() {
+  const userId = (typeof currentUser !== "undefined" && currentUser) ? currentUser.id : window._crmUser;
+  if (!userId) return;
+  window._crmUser = userId;
+  showModal(`<div class="crm-form"><h2>Ajouter</h2>
+    <p class="crm-muted">Chargement…</p></div>`);
+  try { await crmLoad(userId); } catch (_) {}
+  showModal(`
+    <div class="crm-form">
+      <h2>Ajouter</h2>
+      <div class="crm-apres-choix">
+        <button class="btn btn-primary" onclick="closeModal();crmEchangeForm()">
+          ＋ Échange <span class="crm-opt">— un appel, un mail, un RDV, une visite, une candidature</span>
+        </button>
+        <button class="btn btn-secondary" onclick="closeModal();crmActionForm()">
+          ＋ Action à faire <span class="crm-opt">— quelque chose à ne pas oublier</span>
+        </button>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-secondary" onclick="closeModal()">Fermer</button>
+      </div>
+    </div>`);
+}
+
+// S'assure que les données CRM sont chargées avant d'ouvrir un formulaire
+// depuis une page qui n'est pas « Mon suivi » (Agenda, notamment).
+async function _crmPret() {
+  const userId = (typeof currentUser !== "undefined" && currentUser) ? currentUser.id : window._crmUser;
+  if (!userId) return false;
+  window._crmUser = userId;
+  await crmLoad(userId);
+  return true;
+}
+
+async function crmEditerAppt(apptId) {
+  if (await _crmPret()) crmEchangeForm(null, "appt:" + apptId);
+}
+async function crmEditerTache(taskId) {
+  if (await _crmPret()) crmActionForm(null, "task:" + taskId);
+}
+async function crmNouvelEchange(nomEntreprise, dateISO) {
+  if (await _crmPret()) crmEchangeForm(null, null, { company: nomEntreprise || "", date: dateISO || null });
+}
+async function crmNouvelleAction(nomEntreprise, dateISO) {
+  if (await _crmPret()) crmActionForm(null, null, { company: nomEntreprise || "", date: dateISO || null });
+}
+
+// Replie/déplie le bloc « Ancienne interface » de la barre latérale.
+function crmToggleLegacyNav() {
+  const list = document.getElementById("nav-legacy-list");
+  const chev = document.getElementById("nav-legacy-chevron");
+  if (!list) return;
+  list.hidden = !list.hidden;
+  if (chev) chev.textContent = list.hidden ? "▸" : "▾";
+}
+
+// Ouvre le panneau dossier depuis n'importe où (utile depuis l'ancienne interface).
+async function crmVoirDossier(nomEntreprise) {
+  const userId = (typeof currentUser !== "undefined" && currentUser) ? currentUser.id : window._crmUser;
+  if (!userId) return;
+  window._crmUser = userId;
+  await crmLoad(userId);
+  const cible = _crmNorm(nomEntreprise);
+  const d = window._crm.dossiers.find(x => _crmNorm(x.nom) === cible);
+  if (d) crmOpenDossier(d.key);
+  else showToast("Aucun dossier pour « " + nomEntreprise + " »", "error");
+}
+
+/* ================================================================
+   VERSION SIMPLE (v1.25) — 4 écrans
+   ----------------------------------------------------------------
+   🏠 Aujourd'hui · 📨 Candidatures · 🏢 Entreprises (→ fiche) · ⚙️ Réglages
+   Mêmes données en mémoire que « Mon suivi » (crmLoad) ; les formulaires
+   « Échange » et « Action » et la fiche entreprise sont réutilisés tels quels.
+   Statut d'une candidature : appointments.cand_status (voir campagne.js).
+   ================================================================ */
+
+const CRM_RELANCE_JOURS = 10;
+window._simpleEcran     = null;      // aujourdhui | candidatures | entreprises | reglages
+window._candFiltre      = "all";
+window._candQuery       = "";
+window._candLimite      = 200;
+window._entQuery        = "";
+window._entFiltre       = "vivant";  // vivant | all
+
+const CRM_PLATEFORME = {
+  "gmail-campagne": "✉️ Campagne", france_travail: "🌐 France Travail", indeed: "🌐 Indeed",
+  linkedin: "🌐 LinkedIn", hellowork: "🌐 HelloWork", apec: "🌐 APEC", welcome: "🌐 WTTJ",
+  monster: "🌐 Monster", cadremploi: "🌐 Cadremploi", spontanee: "✉️ Spontanée",
+  reseau: "🤝 Réseau", autre: "• Autre",
+};
+
+function _simpleStatuts() {
+  return (typeof Campagne !== "undefined" && Campagne.STATUTS) || {};
+}
+
+function _simplePill(st) {
+  const m = _simpleStatuts()[st];
+  if (!m) return "";
+  return `<span class="kd-statut kd-${m.css}">${m.emoji} ${m.label}</span>`;
+}
+
+function _simpleRedessiner() {
+  if (!document.getElementById("simple-root")) return;
+  switch (window._simpleEcran) {
+    case "candidatures": _simpleRenderCandidatures(); break;
+    case "entreprises":  _simpleRenderEntreprises();  break;
+    case "reglages":     break;   // rien de dépendant des données
+    default:             _simpleRenderAujourdhui();   break;
+  }
+}
+
+async function _simpleOuvrir(userId, ecran, titre, sousTitre, boutons) {
+  window._crmUser = userId;
+  window._simpleEcran = ecran;
+  const main = document.getElementById("main-content");
+  main.innerHTML = `
+    <div class="page-header">
+      <div><h1>${titre}</h1><p>${sousTitre}</p></div>
+      <div class="crm-head-actions">${boutons || ""}</div>
+    </div>
+    <div id="simple-root"><div class="loading"><div class="spinner"></div><p>Chargement…</p></div></div>`;
+  try {
+    await crmLoad(userId);
+    return true;
+  } catch (e) {
+    document.getElementById("simple-root").innerHTML =
+      `<div class="card"><p>❌ Impossible de charger les données.</p>
+       <p class="crm-muted">${_crmEsc(e.message || e)}</p>
+       <button class="btn btn-secondary" onclick="crmRefresh()">Réessayer</button></div>`;
+    return false;
+  }
+}
+
+const SIMPLE_BOUTONS = `
+  <button class="btn btn-primary" onclick="crmEchangeForm(null, null, {canal:'candidature'})">＋ Candidature</button>
+  <button class="btn btn-secondary" onclick="crmEchangeForm()">＋ Échange</button>
+  <button class="btn btn-secondary" onclick="crmActionForm()">＋ Action</button>`;
+
+// Candidatures modifiables (appointments) — l'historique « applications »
+// importé d'Excel a été recopié dans appointments, on ne le compte pas deux fois.
+function _simpleCandidatures() {
+  const S = window._crm;
+  return S ? S.items.filter(i => i.src === "appt" && i.canal === "candidature") : [];
+}
+
+function _simpleEstRelance(it) {
+  return it.src === "task" && it.bucket === "todo"
+      && ((it.raw && it.raw.task_type === "relance") || /^relancer/i.test(it.titre || ""));
+}
+
+function _simpleVille(it) {
+  const S = window._crm;
+  const d = S && S.dossierByKey.get(it.dossier);
+  if (d && d.city) return d.city;
+  const c = it.companyId && S ? S.companies.find(x => x.id === it.companyId) : null;
+  return (c && c.city) || "";
+}
+
+// ── 🏠 Aujourd'hui ────────────────────────────────────────────
+async function renderAujourdhui(userId) {
+  const jour = new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+  if (await _simpleOuvrir(userId, "aujourdhui", "Aujourd'hui — " + jour,
+      "Ce que j'ai fait · ce que je fais · ce que je dois faire", SIMPLE_BOUTONS)) {
+    _simpleRenderAujourdhui();
+  }
+}
+
+function _simpleRenderAujourdhui() {
+  const root = document.getElementById("simple-root");
+  const S = window._crm;
+  if (!root || !S) return;
+  const now = new Date();
+  const il30 = now.getTime() - 30 * 86400000;
+  const il90 = now.getTime() - 90 * 86400000;
+  const cands = _simpleCandidatures();
+  const env30 = cands.filter(c => c.date && c.date.getTime() >= il30);
+  const campagne = cands.filter(c => c.raw && c.raw.platform === "gmail-campagne").length;
+  const repondues = cands.filter(c => c.date && c.date.getTime() >= il90
+    && ["reponse", "entretien", "embauche", "refus"].includes(c.candStatut));
+  const entretiens = S.items.filter(i => i.src === "appt" && i.canal === "entretien"
+    && i.statut === "scheduled" && i.date && _crmJoursDepuis(i.date) >= 0);
+  const relances = S.items.filter(i => _simpleEstRelance(i) && i.date && _crmJoursDepuis(i.date) <= 7);
+  const enRetard = relances.filter(i => _crmJoursDepuis(i.date) < 0).length;
+
+  const todo = S.items.filter(i => i.bucket === "todo")
+    .sort((a, b) => (a.date ? a.date.getTime() : 9e15) - (b.date ? b.date.getTime() : 9e15));
+  const enCours = S.dossiers.filter(d => _crmDossierReel(d) && d.vivant)
+    .sort((a, b) => {
+      const da = a.prochaine ? a.prochaine.date.getTime() : (a.dernier && a.dernier.date ? -a.dernier.date.getTime() : 9e15);
+      const db = b.prochaine ? b.prochaine.date.getTime() : (b.dernier && b.dernier.date ? -b.dernier.date.getTime() : 9e15);
+      return da - db;
+    });
+  const fait = S.items.filter(i => i.bucket === "done" && i.date
+      && i.date.getTime() >= now.getTime() - 7 * 86400000 && i.date <= now)
+    .sort((a, b) => b.date - a.date);
+
+  const MAX = 10;
+  const kpi = (n, lab, sous, cible) => `
+    <button class="kd-kpi" onclick="${cible}">
+      <b>${n}</b><span>${lab}</span>${sous ? `<small>${sous}</small>` : ""}</button>`;
+
+  const ligneTodo = it => {
+    const j = it.date ? _crmJoursDepuis(it.date) : null;
+    const retard = j !== null && j < 0;
+    const ouvrir = it.src === "task" ? `crmActionForm(null,'${_crmEsc(it.id)}')` : `crmEchangeForm(null,'${_crmEsc(it.id)}')`;
+    return `<div class="kd-item">
+      ${it.src === "task" ? `<button class="kd-check" title="C'est fait" onclick="crmFait('${_crmEsc(it.id)}')">✓</button>` : `<span class="kd-check vide">${(CRM_CANAL[it.canal] || CRM_CANAL.autre).emoji}</span>`}
+      <div class="kd-item-txt" onclick="${ouvrir}">
+        <div>${_crmEsc(_crmTitreCourt ? _crmTitreCourt(it.titre, it.company) : it.titre)}${it.company ? ` — <strong>${_crmEsc(it.company)}</strong>` : ""}
+          ${retard ? `<span class="kd-tag kd-late">en retard ${-j} j</span>` : ""}</div>
+        <small>${_crmEsc([_simpleVille(it), it.date ? _crmJourCourt(it.date) + " · " + _crmIlYA(it.date) : "sans date"].filter(Boolean).join(" · "))}</small>
+      </div></div>`;
+  };
+  const ligneDossier = d => `<div class="kd-item" onclick="crmOpenDossier('${_crmEsc(d.key)}')">
+      ${_crmLogo(d.companyId, d.nom, 26)}
+      <div class="kd-item-txt">
+        <div><strong>${_crmEsc(d.nom)}</strong> ${_simplePill(d.candStatut)}</div>
+        <small>${_crmEsc([d.city, d.prochaine ? "➡️ " + d.prochaine.titre + " " + _crmIlYA(d.prochaine.date)
+          : (d.dernier ? "dernier échange " + _crmIlYA(d.dernier.date) : "")].filter(Boolean).join(" · "))}</small>
+      </div></div>`;
+  const ligneFait = it => `<div class="kd-item" onclick="${it.dossier && it.dossier !== CRM_SANS_DOSSIER ? `crmOpenDossier('${_crmEsc(it.dossier)}')` : ""}">
+      <span class="kd-check vide">${(CRM_CANAL[it.canal] || CRM_CANAL.autre).emoji}</span>
+      <div class="kd-item-txt">
+        <div>${_crmEsc(it.titre)}${it.company ? ` — <strong>${_crmEsc(it.company)}</strong>` : ""}</div>
+        <small>${_crmEsc(_crmJourCourt(it.date) + (it.resume ? " · " + _crmResume(it.resume, 70) : ""))}</small>
+      </div></div>`;
+  const plus = (n, txt, cible) => n > MAX ? `<button class="kd-plus" onclick="${cible}">${txt.replace("{n}", n - MAX)}</button>` : "";
+
+  root.innerHTML = `
+    <div class="kd-kpis">
+      ${kpi(env30.length, "candidatures envoyées (30 j)", cands.length + " au total" + (campagne ? " · " + campagne + " par la campagne" : ""), "navigate('candidatures')")}
+      ${kpi(repondues.length, "réponses reçues", "candidatures des 90 derniers jours", "window._candFiltre='reponse';navigate('candidatures')")}
+      ${kpi(entretiens.length, "entretiens prévus", entretiens[0] ? "prochain : " + _crmJourCourt(entretiens.sort((a, b) => a.date - b.date)[0].date) : "", "navigate('candidatures')")}
+      ${kpi(relances.length, "relances à faire (7 j)", enRetard ? `<span class="kd-rouge">${enRetard} en retard</span>` : "", "document.getElementById('kd-col-todo').scrollIntoView({behavior:'smooth'})")}
+    </div>
+    <div class="kd-cols">
+      <section class="kd-col" id="kd-col-todo">
+        <h3>📌 À faire <span class="kd-n">${todo.length}</span></h3>
+        ${todo.length ? todo.slice(0, MAX).map(ligneTodo).join("") : `<p class="crm-muted">Rien à faire : bravo.</p>`}
+        ${plus(todo.length, "Voir les {n} autres", "window._crmTab='todo';navigate('suivi')")}
+      </section>
+      <section class="kd-col">
+        <h3>🔄 En cours <span class="kd-n">${enCours.length}</span></h3>
+        ${enCours.length ? enCours.slice(0, MAX).map(ligneDossier).join("") : `<p class="crm-muted">Aucun dossier en cours.</p>`}
+        ${plus(enCours.length, "Voir les {n} autres", "navigate('entreprises')")}
+      </section>
+      <section class="kd-col">
+        <h3>✅ Fait — 7 derniers jours <span class="kd-n">${fait.length}</span></h3>
+        ${fait.length ? fait.slice(0, MAX).map(ligneFait).join("") : `<p class="crm-muted">Rien d'enregistré cette semaine.</p>`}
+        ${plus(fait.length, "Voir les {n} autres", "window._crmTab='done';navigate('suivi')")}
+      </section>
+    </div>
+    <p class="kd-bas"><a href="#suivi" onclick="event.preventDefault();navigate('suivi')">Liste détaillée (tous les échanges, filtres, actions en masse) →</a></p>`;
+}
+
+// ── 📨 Candidatures ───────────────────────────────────────────
+async function renderCandidatures(userId) {
+  if (await _simpleOuvrir(userId, "candidatures", "📨 Candidatures",
+      "Toutes mes candidatures et où elles en sont", SIMPLE_BOUTONS)) {
+    _simpleRenderCandidatures();
+  }
+}
+
+function candSetFiltre(f) { window._candFiltre = f; window._candLimite = 200; _simpleRenderCandidatures(); }
+function candSetQuery(v) {
+  window._candQuery = v || ""; window._candLimite = 200;
+  _simpleRenderCandidatures();
+  const q = document.getElementById("kd-cand-q");
+  if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+}
+function candPlus() { window._candLimite += 200; _simpleRenderCandidatures(); }
+
+function _simpleRenderCandidatures() {
+  const root = document.getElementById("simple-root");
+  const S = window._crm;
+  if (!root || !S) return;
+  const toutes = _simpleCandidatures().sort((a, b) => (b.date ? b.date.getTime() : 0) - (a.date ? a.date.getTime() : 0));
+  const ST = _simpleStatuts();
+  const compte = {};
+  toutes.forEach(c => { compte[c.candStatut] = (compte[c.candStatut] || 0) + 1; });
+  const q = _crmNorm(window._candQuery);
+  const liste = toutes.filter(c => (window._candFiltre === "all" || c.candStatut === window._candFiltre)
+    && (!q || _crmNorm([c.company, c.titre, _simpleVille(c), c.raw && c.raw.platform].join(" ")).includes(q)));
+
+  const ligne = c => {
+    const d = S.dossierByKey.get(c.dossier);
+    const relance = d ? d.items.filter(_simpleEstRelance).sort((a, b) => a.date - b.date)[0] : null;
+    const jr = relance && relance.date ? _crmJoursDepuis(relance.date) : null;
+    const titre = _crmTitreCourt ? _crmTitreCourt(c.titre || "", c.company) : (c.titre || "");
+    const poste = titre.replace(/^candidature spontan[ée]e\s*[—·-]?\s*/i, "") || (/spontan/i.test(titre) ? "Spontanée" : "—");
+    const plat = c.raw && c.raw.platform;
+    return `<tr onclick="crmOpenDossier('${_crmEsc(c.dossier)}')">
+      <td><strong>${_crmEsc(c.company || "(sans entreprise)")}</strong></td>
+      <td>${_crmEsc(_simpleVille(c))}</td>
+      <td>${_crmEsc(poste || "Spontanée")}</td>
+      <td class="kd-nowrap">${_crmJourCourt(c.date)}</td>
+      <td class="kd-nowrap">${_crmEsc(CRM_PLATEFORME[plat] || (plat ? plat : "—"))}</td>
+      <td>${_simplePill(c.candStatut)}</td>
+      <td>${d && d.prochaine ? _crmEsc(_crmTitreCourt ? _crmTitreCourt(d.prochaine.titre, d.nom) : d.prochaine.titre) : "—"}</td>
+      <td class="kd-nowrap ${jr !== null && jr < 0 ? "kd-rouge" : ""}">${relance ? _crmJourCourt(relance.date) : "—"}</td>
+    </tr>`;
+  };
+
+  root.innerHTML = `
+    <div class="kd-barre">
+      <input id="kd-cand-q" class="crm-search" type="search" autocomplete="off"
+             placeholder="🔎 Entreprise, commune, poste…" value="${_crmEsc(window._candQuery)}"
+             oninput="candSetQuery(this.value)">
+    </div>
+    <div class="crm-filtres">
+      <button class="crm-pill ${window._candFiltre === "all" ? "on" : ""}" onclick="candSetFiltre('all')">Toutes (${toutes.length})</button>
+      ${Object.keys(ST).map(k => `<button class="crm-pill ${window._candFiltre === k ? "on" : ""}"
+          onclick="candSetFiltre('${k}')">${ST[k].emoji} ${ST[k].label} (${compte[k] || 0})</button>`).join("")}
+    </div>
+    ${liste.length ? `<div class="kd-table-wrap"><table class="kd-table">
+      <thead><tr><th>Entreprise</th><th>Commune</th><th>Poste</th><th>Envoyée le</th><th>Canal</th>
+        <th>Statut</th><th>Prochaine action</th><th>Relance</th></tr></thead>
+      <tbody>${liste.slice(0, window._candLimite).map(ligne).join("")}</tbody></table></div>
+      ${liste.length > window._candLimite ? `<button class="kd-plus" onclick="candPlus()">Afficher plus (${liste.length - window._candLimite} restantes)</button>` : ""}`
+    : `<div class="card"><p class="crm-muted">Aucune candidature ne correspond.</p></div>`}`;
+}
+
+// ── 🏢 Entreprises ────────────────────────────────────────────
+async function renderEntreprises(userId) {
+  if (await _simpleOuvrir(userId, "entreprises", "🏢 Entreprises",
+      "Un clic ouvre la fiche : contacts, historique complet, prochaine action", SIMPLE_BOUTONS)) {
+    _simpleRenderEntreprises();
+  }
+}
+
+function entSetQuery(v) {
+  window._entQuery = v || "";
+  _simpleRenderEntreprises();
+  const q = document.getElementById("kd-ent-q");
+  if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+}
+function entSetFiltre(f) { window._entFiltre = f; _simpleRenderEntreprises(); }
+
+function _simpleRenderEntreprises() {
+  const root = document.getElementById("simple-root");
+  const S = window._crm;
+  if (!root || !S) return;
+  const reels = S.dossiers.filter(_crmDossierReel);
+  const nbVivants = reels.filter(d => d.vivant).length;
+  // Rien en cours : on montre toutes les entreprises plutôt qu'une page vide.
+  if (!nbVivants && window._entFiltre === "vivant") window._entFiltre = "all";
+  const q = _crmNorm(window._entQuery);
+  const liste = reels.filter(d => (window._entFiltre === "all" || d.vivant) && (!q || d.recherche.includes(q)))
+    .sort((a, b) => (b.vivant - a.vivant)
+      || ((b.dernier && b.dernier.date ? b.dernier.date.getTime() : 0) - (a.dernier && a.dernier.date ? a.dernier.date.getTime() : 0)));
+  root.innerHTML = `
+    <div class="kd-barre">
+      <input id="kd-ent-q" class="crm-search" type="search" autocomplete="off"
+             placeholder="🔎 Nom, commune, un mot de l'historique…" value="${_crmEsc(window._entQuery)}"
+             oninput="entSetQuery(this.value)">
+    </div>
+    <div class="crm-filtres">
+      <button class="crm-pill ${window._entFiltre === "vivant" ? "on" : ""}" onclick="entSetFiltre('vivant')">🔄 En cours (${nbVivants})</button>
+      <button class="crm-pill ${window._entFiltre === "all" ? "on" : ""}" onclick="entSetFiltre('all')">Toutes (${reels.length})</button>
+    </div>
+    ${liste.length ? `<div class="kd-table-wrap"><table class="kd-table">
+      <thead><tr><th></th><th>Entreprise</th><th>Commune</th><th>Candidature</th><th>Dernier échange</th><th>Prochaine action</th></tr></thead>
+      <tbody>${liste.slice(0, 400).map(d => `<tr onclick="crmOpenDossier('${_crmEsc(d.key)}')">
+        <td>${_crmLogo(d.companyId, d.nom, 26)}</td>
+        <td><strong>${_crmEsc(d.nom)}</strong></td>
+        <td>${_crmEsc(d.city || "")}</td>
+        <td>${_simplePill(d.candStatut) || "—"}</td>
+        <td class="kd-nowrap">${d.dernier ? _crmJourCourt(d.dernier.date) : "—"}</td>
+        <td>${d.prochaine ? _crmEsc(_crmTitreCourt ? _crmTitreCourt(d.prochaine.titre, d.nom) : d.prochaine.titre) + " · " + _crmIlYA(d.prochaine.date) : "—"}</td>
+      </tr>`).join("")}</tbody></table></div>`
+    : `<div class="card"><p class="crm-muted">Aucune entreprise ne correspond.</p></div>`}`;
+}
+
+// ── Fiche entreprise : bloc statut de la candidature ─────────
+function _simpleBlocStatut(d) {
+  const k = _crmEsc(d.key);
+  if (!_crmDossierReel(d)) return "";
+  if (!d.candidature) {
+    return `<div class="kd-fiche-statut">
+      <span class="crm-muted">Pas encore de candidature enregistrée.</span>
+      <button class="btn btn-ghost btn-sm" onclick="crmEchangeForm('${k}', null, {canal:'candidature'})">＋ Candidature</button>
+    </div>`;
+  }
+  const ST = _simpleStatuts();
+  const boutons = [
+    ["reponse", "📩 Réponse reçue"], ["entretien", "🤝 Entretien prévu"], ["refus", "❌ Refus"],
+    ["sans_suite", "📁 Sans suite"], ["embauche", "🎉 Embauché"],
+  ].filter(([s]) => s !== d.candStatut);
+  return `<div class="kd-fiche-statut">
+    <div>📨 Candidature du ${_crmJour(d.candidature.date)} : ${_simplePill(d.candStatut)}</div>
+    <div class="kd-fiche-btns">
+      ${boutons.map(([s, lab]) => `<button class="btn btn-ghost btn-sm" title="${ST[s] ? ST[s].label : s}"
+          onclick="crmCandStatut('${k}','${s}')">${lab}</button>`).join("")}
+      <button class="btn btn-ghost btn-sm" onclick="crmRelancer('${k}', ${CRM_RELANCE_JOURS})">⏰ Relancer dans ${CRM_RELANCE_JOURS} j</button>
+    </div>
+  </div>`;
+}
+
+// Change le statut de la candidature d'un dossier.
+async function crmCandStatut(dossierKey, statut) {
+  const S = window._crm;
+  const d = S && S.dossierByKey.get(dossierKey);
+  if (!d || !d.candidature) return;
+  const res = { refus: "negatif", reponse: "positif", entretien: "positif", embauche: "positif" }[statut];
+  try {
+    const champs = { cand_status: statut };
+    if (res) champs.result = res;
+    await updateAppointment(_crmRawId(d.candidature.id), champs);
+    // Candidature terminée : les relances encore ouvertes sont annulées.
+    const clos = (typeof Campagne !== "undefined" ? Campagne.STATUTS_CLOS : ["refus", "sans_suite", "embauche"]);
+    let annulees = 0;
+    if (clos.includes(statut)) {
+      for (const it of d.items.filter(_simpleEstRelance)) {
+        await updateTask(_crmRawId(it.id), { status: "cancelled" });
+        annulees++;
+      }
+    }
+    const m = _simpleStatuts()[statut];
+    showToast("Statut : " + (m ? m.label : statut) + (annulees ? " · " + annulees + " relance(s) annulée(s)" : ""));
+    await crmRefresh();
+    if (statut === "entretien") {
+      // Proposer tout de suite de noter la date de l'entretien.
+      crmEchangeForm(dossierKey, null, { canal: "entretien", date: _crmPlusJours(1).toISOString() });
+    } else if (window._crmDossier) {
+      crmOpenDossier(dossierKey);
+    }
+  } catch (e) { showToast("Échec : " + (e.message || e), "error"); }
+}
+
+// ── ⚙️ Réglages ───────────────────────────────────────────────
+async function renderReglages(userId) {
+  window._crmUser = userId;
+  window._simpleEcran = "reglages";
+  const email = (typeof currentUser !== "undefined" && currentUser && currentUser.email) || "";
+  const main = document.getElementById("main-content");
+  main.innerHTML = `
+    <div class="page-header"><div><h1>⚙️ Réglages</h1><p>Compte · campagne · sauvegarde</p></div></div>
+    <div id="simple-root">
+      <div class="card">
+        <h3>Mon compte</h3>
+        <p>Connecté en tant que <strong>${_crmEsc(email)}</strong>.</p>
+        <button class="btn btn-secondary" onclick="getSupabase().auth.signOut().then(() => location.reload())">Se déconnecter</button>
+      </div>
+
+      <div class="card">
+        <h3>📥 Importer la campagne de candidatures</h3>
+        <p class="crm-muted">Fichier <code>entreprises.csv</code> de la campagne (séparateur « ; »). Seules les lignes dont
+          <code>date_envoi</code> est remplie sont inscrites : candidature « envoyée » + relance à J+${CRM_RELANCE_JOURS}.
+          Réimporter le même fichier ne crée aucun doublon.</p>
+        <input type="file" id="kd-csv" accept=".csv,text/csv">
+        <label class="kd-essai"><input type="checkbox" id="kd-csv-essai" checked> Essai d'abord (n'écrit rien, montre ce qui serait fait)</label>
+        <div><button class="btn btn-primary" id="kd-csv-go" onclick="reglagesImporterCSV()">Importer</button></div>
+        <div id="kd-csv-bilan"></div>
+        <details class="kd-details"><summary>Inscrire un envoi en ligne de commande</summary>
+          <pre>node scripts/inscrire_envoi.mjs --nom "Agence Exemple" --commune "Sète" --email contact@exemple.fr --poste "Assistant administratif" --date 2026-12-08T10:15 --id-message &lt;id Gmail&gt; --lot 1</pre>
+        </details>
+      </div>
+
+      <div class="card">
+        <h3>💾 Sauvegarde</h3>
+        <p class="crm-muted">Télécharge entreprises, contacts, échanges et actions dans un fichier JSON.</p>
+        <button class="btn btn-secondary" id="kd-save-go" onclick="reglagesSauvegarde()">Télécharger une sauvegarde</button>
+      </div>
+
+      <div class="card">
+        <h3>Anciens écrans</h3>
+        <p class="crm-muted">Retirés du menu pour garder l'appli simple ; leurs données sont intactes.
+          La synchronisation Google Agenda est désactivée (<code>CONFIG.GOOGLE_SYNC_ACTIF</code>).</p>
+        <div class="kd-fiche-btns">
+          <a class="btn btn-ghost btn-sm" href="#scan" onclick="event.preventDefault();navigate('scan')">🔎 Offres</a>
+          <a class="btn btn-ghost btn-sm" href="#calendar" onclick="event.preventDefault();navigate('calendar')">📅 Agenda</a>
+          <a class="btn btn-ghost btn-sm" href="#settings" onclick="event.preventDefault();navigate('settings')">🛠 Paramètres complets</a>
+          <a class="btn btn-ghost btn-sm" href="#suivi" onclick="event.preventDefault();navigate('suivi')">📌 Liste détaillée « Mon suivi »</a>
+        </div>
+      </div>
+    </div>`;
+}
+
+async function reglagesImporterCSV() {
+  const f = document.getElementById("kd-csv").files[0];
+  const out = document.getElementById("kd-csv-bilan");
+  if (!f) { showToast("Choisissez d'abord le fichier CSV.", "error"); return; }
+  const essai = document.getElementById("kd-csv-essai").checked;
+  const btn = document.getElementById("kd-csv-go");
+  btn.disabled = true; btn.textContent = "Import en cours…";
+  try {
+    const texte = await f.text();
+    const db = Campagne.adaptateurSupabase(getSupabase(), window._crmUser);
+    const b = await Campagne.importerCSV(db, texte, { essai, relanceJours: CRM_RELANCE_JOURS });
+    const ico = { cree: "✅", deja: "↺", essai: "·", erreur: "❌" };
+    const txt = { cree: "inscrite", deja: "déjà inscrite", essai: "serait inscrite", erreur: "" };
+    out.innerHTML = `<p><strong>${b.lues} envoi(s) lu(s)</strong> : ${essai ? b.essai + " à inscrire" : b.cree + " inscrit(s)"},
+        ${b.deja} déjà présent(s), ${b.erreur} erreur(s).${essai && b.essai ? " Décochez « Essai » puis relancez pour les inscrire." : ""}</p>
+      <ul class="kd-bilan">${b.details.map(r => `<li>${ico[r.etat] || ""} ${_crmEsc(r.nom || "")} ${txt[r.etat] || ""}
+        ${r.nouvelleEntreprise || r.entrepriseCreee ? "(nouvelle fiche)" : ""} ${r.message ? _crmEsc(r.message) : ""}</li>`).join("")}</ul>`;
+    if (!essai && b.cree) await crmLoad(window._crmUser, true);
+  } catch (e) {
+    out.innerHTML = `<p class="kd-rouge">❌ ${_crmEsc(e.message || e)}</p>`;
+  } finally { btn.disabled = false; btn.textContent = "Importer"; }
+}
+
+async function reglagesSauvegarde() {
+  const btn = document.getElementById("kd-save-go");
+  btn.disabled = true; btn.textContent = "Préparation…";
+  try {
+    const u = window._crmUser;
+    const lire = t => crmFetchAll((from, to) => getSupabase().from(t).select("*").eq("user_id", u).range(from, to));
+    const [companies, contacts, appointments, tasks] = await Promise.all(
+      ["companies", "contacts", "appointments", "tasks"].map(lire));
+    const blob = new Blob([JSON.stringify({ date: new Date().toISOString(), companies, contacts, appointments, tasks }, null, 1)],
+      { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "knockin-sauvegarde-" + _crmDateInput(new Date()) + ".json";
+    document.body.appendChild(a); a.click(); a.remove();
+    showToast("Sauvegarde téléchargée");
+  } catch (e) { showToast("Échec : " + (e.message || e), "error"); }
+  finally { btn.disabled = false; btn.textContent = "Télécharger une sauvegarde"; }
+}
