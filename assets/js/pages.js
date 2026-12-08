@@ -495,7 +495,7 @@ async function renderOffres(userId) {
 
     <!-- BARRE DE RECHERCHE (proéminente, avant les contrôles) -->
     <div style="position:relative;margin-bottom:0.85rem">
-      <input id="off-keyword-input" type="search" autocomplete="off"
+      <input id="off-keyword-input" aria-label="Rechercher une offre" type="search" autocomplete="off"
         placeholder="Rechercher dans toutes les offres (titre, entreprise, ville, référence…)"
         style="width:100%;padding:0.6rem 0.9rem 0.6rem 2.3rem;border:1.5px solid #D1D5DB;border-radius:8px;font-size:0.9rem;outline:none;box-sizing:border-box;color:#111827;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,0.06)"
         onfocus="this.style.borderColor='#2563EB';this.style.boxShadow='0 0 0 3px rgba(37,99,235,0.12)'"
@@ -1361,7 +1361,7 @@ function _renderOffresUI(userId, offers, listEl, filtersEl) {
           : "Durée non précisée");
       }
       if (joobleOrigin) metaParts.push(joobleOrigin);
-      const meta = metaParts.join(" · ");
+      const meta = metaParts.map(part => `<span class="kd-field">${escapeHtml(part)}</span>`).join("");
       const created   = o.published_at ? new Date(o.published_at) : null;
       const refreshed = (o.raw && o.raw.refreshed_at) ? new Date(o.raw.refreshed_at) : null;
       const ageDays   = created ? Math.floor((Date.now() - created.getTime()) / DAY) : null;
@@ -1393,25 +1393,25 @@ function _renderOffresUI(userId, offers, listEl, filtersEl) {
         ? `<button class="off-apply-btn" onclick="event.stopPropagation();offrePostuler('${o.id}','${userId}')">✉️ Postuler</button>`
         : "";
       return `
-        <div id="off-card-${o.id}" class="card${isChecked ? ' off-card-selected' : ''}" style="position:relative;padding:0.85rem 0.85rem 0.85rem 2.8rem;margin-bottom:0.6rem;${cardCursor}" ${cardClick}>
+        <div id="off-card-${o.id}" class="card off-offer-card${isChecked ? ' off-card-selected' : ''}" style="position:relative;padding:0.85rem 0.85rem 0.85rem 2.8rem;margin-bottom:0.6rem;${cardCursor}" ${cardClick}>
           <label style="position:absolute;left:0;top:0;bottom:0;width:2.8rem;cursor:pointer;display:flex;align-items:center;justify-content:center" onclick="event.stopPropagation()">
-            <input type="checkbox" class="off-card-cb" data-id="${o.id}" data-idx="${cardIdx}"
+            <input type="checkbox" class="off-card-cb" aria-label="Sélectionner ${escapeHtml(displayCompany)} : ${escapeHtml(o.title || "")}" data-id="${o.id}" data-idx="${cardIdx}"
               ${isChecked ? 'checked' : ''}
               onclick="_offreClickCb(event,'${o.id}',${cardIdx},'${userId}')">
           </label>
           <div style="display:flex;justify-content:space-between;gap:0.75rem;align-items:flex-start">
             <div style="min-width:0;flex:1">
-              <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap">
+              <strong class="kd-field">${escapeHtml(displayCompany)}</strong>
+              <div class="kd-field" style="font-size:.95rem">${escapeHtml(o.title || "")}</div>
+              <div class="kd-field">
                 ${sourceBadge}
                 ${channelBadge}
-                <span style="font-weight:600;font-size:0.95rem">${escapeHtml(o.title || "")}</span>
               </div>
-              <div style="font-size:0.82rem;color:#374151;margin-top:0.15rem">${escapeHtml(displayCompany)}</div>
-              <div style="font-size:0.74rem;color:#6B7280;margin-top:0.15rem">${escapeHtml(meta)}</div>
+              <div style="font-size:0.74rem;color:#6B7280;margin-top:0.15rem">${meta}</div>
             </div>
             <div style="font-size:0.7rem;color:#9CA3AF;white-space:nowrap;text-align:right">
               ${o.source_offer_id ? `<div style="color:#6B7280">Offre : ${escapeHtml(String(o.source_offer_id))}</div>` : ""}${dateStr}
-              ${sentBtn}
+              ${o.url ? `<a class="kd-field" href="${escapeHtml(o.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Ouvrir l’offre</a>` : ""}${sentBtn}
             </div>
           </div>
         </div>`;
@@ -2161,26 +2161,19 @@ async function renderSettings(userId) {
     if (profile?.home_address) localStorage.setItem("cs-home-address", profile.home_address);
 
     document.getElementById("settings-content").innerHTML = `
-      <div class="card">
-        <h3>Outils</h3>
-        <p style="color:#6B7280;font-size:0.87rem;margin-bottom:1rem">Accès aux fonctions avancées.</p>
-        <div style="display:flex;gap:0.75rem;flex-wrap:wrap">
-        </div>
-      </div>
-
-      <div class="card">
+<div class="card">
         <h3>Mon profil</h3>
         <form id="profile-form">
           <div class="form-group">
-            <label>Nom complet</label>
+            <label for="s-name">Nom complet</label>
             <input type="text" id="s-name" value="${profile?.full_name || ""}" placeholder="Prénom Nom">
           </div>
           <div class="form-group">
-            <label>Email</label>
+            <label for="s-email">Email</label>
             <input type="email" id="s-email" value="${profile?.email || ""}" readonly style="opacity:0.6">
           </div>
           <div class="form-group">
-            <label>Téléphone <small style="color:#6B7280;font-weight:normal">— utilisé pour le remplissage automatique des candidatures</small></label>
+            <label for="s-phone">Téléphone <small style="color:#6B7280;font-weight:normal">— utilisé pour le remplissage automatique des candidatures</small></label>
             <input type="tel" id="s-phone" value="${escapeHtml(profile?.phone || "")}" placeholder="06 12 34 56 78">
           </div>
           <button type="submit" class="btn btn-primary">Sauvegarder</button>
@@ -2191,14 +2184,14 @@ async function renderSettings(userId) {
         <h3>Mon CV <small style="color:#6B7280;font-weight:normal">(utilisé pour générer les lettres de motivation)</small></h3>
 
         <div class="form-group" style="margin-bottom:1.5rem">
-          <label>Importer votre CV en PDF</label>
+          <label for="cv-pdf-input">Importer votre CV en PDF</label>
           <input type="file" id="cv-pdf-input" accept=".pdf" style="padding:0.4rem 0;border:none;background:none">
           <div id="pdf-status" style="font-size:0.85rem;color:#6B7280;margin-top:0.25rem"></div>
         </div>
 
         <form id="cv-form">
           <div class="form-group">
-            <label>Contenu du CV <small style="color:#6B7280;font-weight:normal">(extrait automatiquement du PDF, ou à saisir manuellement)</small></label>
+            <label for="s-cv">Contenu du CV <small style="color:#6B7280;font-weight:normal">(extrait automatiquement du PDF, ou à saisir manuellement)</small></label>
             <textarea id="s-cv" rows="15" placeholder="Le texte de votre CV apparaîtra ici après import du PDF…">${profile?.cv_text || ""}</textarea>
           </div>
           <button type="submit" class="btn btn-primary">💾 Sauvegarder le CV</button>
@@ -2214,7 +2207,7 @@ async function renderSettings(userId) {
         <h3>Mes CV <small style="color:#6B7280;font-weight:normal;font-size:0.8rem">— fichiers à joindre (.pdf, .doc, .docx)</small></h3>
         <p style="color:#6B7280;font-size:0.85rem;margin-bottom:0.75rem">Téléverse un ou plusieurs CV (ex : CV commercial, CV logistique). Tu choisiras lequel joindre au moment de postuler.</p>
         <div class="form-group">
-          <label>Importer un CV (.pdf, .doc, .docx)</label>
+          <label for="cv-file-input">Importer un CV (.pdf, .doc, .docx)</label>
           <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap">
             <input type="file" id="cv-file-input" accept=".pdf,.doc,.docx" style="flex:1;min-width:200px;padding:0.4rem 0;border:none;background:none">
             <button class="btn btn-primary" onclick="uploadCvFile('${userId}')">⬆️ Importer</button>
@@ -2227,7 +2220,7 @@ async function renderSettings(userId) {
       <div class="card">
         <h3>Mes lettres de motivation <small style="color:#6B7280;font-weight:normal;font-size:0.8rem">— fichiers Word (.docx)</small></h3>
         <div class="form-group">
-          <label>Importer une lettre Word (.doc, .docx)</label>
+          <label for="letter-file-input">Importer une lettre Word (.doc, .docx)</label>
           <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap">
             <input type="file" id="letter-file-input" accept=".doc,.docx" style="flex:1;min-width:200px;padding:0.4rem 0;border:none;background:none">
             <button class="btn btn-primary" onclick="uploadLetterFile('${userId}')">⬆️ Importer</button>
@@ -2241,7 +2234,7 @@ async function renderSettings(userId) {
         <h3>🚶 Prospection</h3>
         <form id="prospection-form">
           <div class="form-group">
-            <label>Adresse de domicile <small style="color:#6B7280;font-weight:normal">— utilisée pour centrer la carte de prospection</small></label>
+            <label for="s-home-address">Adresse de domicile <small style="color:#6B7280;font-weight:normal">— utilisée pour centrer la carte de prospection</small></label>
             <input type="text" id="s-home-address" value="${escapeHtml(profile?.home_address || '')}"
               placeholder="ex. 17 rue des Cyprès, 34560 Poussan">
           </div>
@@ -2557,15 +2550,15 @@ async function renderPlatformProfiles(userId) {
   const done = rows.filter(r => r.cv_deposited).length;
   const fmt = d => d ? new Date(d + "T12:00:00").toLocaleDateString("fr-FR") : "";
   const list = rows.map(r => `
-    <div style="display:flex;gap:0.75rem;align-items:flex-start;padding:0.6rem 0;border-bottom:1px solid #F3F4F6">
+    <div class="platform-profile-row" style="display:flex;gap:0.75rem;align-items:flex-start;padding:0.6rem 0;border-bottom:1px solid #F3F4F6">
       <div style="flex:1;min-width:0">
         <div style="font-weight:600">${escapeHtml(r.platform_label || r.platform)}
-          ${r.profile_url ? `<a href="${escapeHtml(r.profile_url)}" target="_blank" rel="noopener" style="font-size:0.78rem;font-weight:normal;margin-left:0.4rem">profil ↗</a>` : ""}
+          ${r.profile_url ? `<a href="${escapeHtml(r.profile_url)}" target="_blank" rel="noopener" class="kd-field" style="font-size:0.78rem;font-weight:normal">profil ↗</a>` : ""}
         </div>
         ${r.notes ? `<div style="font-size:0.8rem;color:#6B7280;margin-top:0.15rem">${escapeHtml(r.notes)}</div>` : ""}
       </div>
       <span style="white-space:nowrap;font-size:0.78rem;padding:0.15rem 0.5rem;border-radius:999px;${r.cv_deposited ? "background:#D1FAE5;color:#047857" : "background:#FEF3C7;color:#92400E"}"
-        title="${r.cv_deposited ? "CV déposé (téléchargé) sur la plateforme" : "CV pas encore déposé"}">${r.cv_deposited ? "✅ CV déposé" : "⏳ À faire"}${r.deposited_at ? " · " + fmt(r.deposited_at) : ""}</span>
+        title="${r.cv_deposited ? "CV déposé (téléchargé) sur la plateforme" : "CV pas encore déposé"}">${r.cv_deposited ? "✅ CV déposé" : "⏳ À faire"}</span>${r.deposited_at ? `<span class="kd-field">${fmt(r.deposited_at)}</span>` : ""}
       <button type="button" class="btn btn-sm btn-secondary" onclick="showPlatformProfileForm('${userId}','${r.id}')">Modifier</button>
     </div>`).join("");
   zone.innerHTML = `
@@ -2585,22 +2578,22 @@ function showPlatformProfileForm(userId, id) {
     <h2 style="margin-top:0">${isEdit ? "Modifier " + escapeHtml(r.platform_label || r.platform) : "Ajouter une plateforme"}</h2>
     <form id="platform-profile-form">
       ${isEdit ? "" : `
-      <div class="form-group"><label>Plateforme</label>
+      <div class="form-group"><label for="pp-platform">Plateforme</label>
         <select id="pp-platform" onchange="document.getElementById('pp-custom-wrap').style.display=this.value==='__autre'?'':'none'">${options}</select>
       </div>
-      <div class="form-group" id="pp-custom-wrap" style="display:${presets.length ? "none" : ""}"><label>Nom de la plateforme</label>
+      <div class="form-group" id="pp-custom-wrap" style="display:${presets.length ? "none" : ""}"><label for="pp-custom">Nom de la plateforme</label>
         <input type="text" id="pp-custom" placeholder="ex : Jobteaser">
       </div>`}
       <div class="form-group"><label style="display:flex;gap:0.5rem;align-items:center">
         <input type="checkbox" id="pp-deposited" ${r.cv_deposited ? "checked" : ""} style="width:auto"> CV déposé (téléchargé) sur la plateforme</label>
       </div>
-      <div class="form-group"><label>Date du dépôt</label>
+      <div class="form-group"><label for="pp-date">Date du dépôt</label>
         <input type="date" id="pp-date" value="${r.deposited_at || ""}">
       </div>
-      <div class="form-group"><label>Lien vers mon profil <small style="color:#6B7280;font-weight:normal">(optionnel)</small></label>
+      <div class="form-group"><label for="pp-url">Lien vers mon profil <small style="color:#6B7280;font-weight:normal">(optionnel)</small></label>
         <input type="text" inputmode="url" id="pp-url" value="${escapeHtml(r.profile_url || "")}" placeholder="https://…">
       </div>
-      <div class="form-group"><label>Notes</label>
+      <div class="form-group"><label for="pp-notes">Notes</label>
         <textarea id="pp-notes" rows="3">${escapeHtml(r.notes || "")}</textarea>
       </div>
       <div style="display:flex;gap:0.5rem;justify-content:flex-end">
@@ -2662,6 +2655,7 @@ function openModalNav(title, html) {
   window._modalNavStack = [{ title, html }];
   document.getElementById("modal-body").innerHTML = _modalNavHeader(false, title) + html;
   document.getElementById("modal-overlay").classList.add("show");
+  uiDialogOpen(document.getElementById("modal-overlay"), closeModal);
 }
 
 
@@ -2677,13 +2671,61 @@ function popModalNav() {
 
 function showModal(html) {
   document.getElementById("modal-body").innerHTML = html;
-  document.getElementById("modal-overlay").classList.add("show");
+  const overlay = document.getElementById("modal-overlay");
+  overlay.classList.add("show");
+  uiDialogOpen(overlay, closeModal);
 }
 
 function closeModal() {
   document.getElementById("modal-overlay").classList.remove("show");
+  uiDialogClose(document.getElementById("modal-overlay"));
   document.getElementById("modal-body").innerHTML = "";
   window._modalNavStack = [];
+}
+
+// Fiches et formulaires partagent le même cycle clavier et retour de focus.
+function uiDialogOpen(box, close) {
+  if (!box._dialogActive) {
+    box._returnFocus = document.activeElement;
+    box._parentDialog = document.activeElement && document.activeElement.closest('[role="dialog"]');
+    if (box._parentDialog && box._parentDialog !== box) box._parentDialog.inert = true;
+  }
+  box._dialogActive = true;
+  box.setAttribute("role", "dialog");
+  box.setAttribute("aria-modal", "true");
+  const heading = box.querySelector("h2, h3");
+  if (heading) {
+    heading.id = heading.id || box.id + "-title";
+    box.setAttribute("aria-labelledby", heading.id);
+  } else box.setAttribute("aria-label", "Détails");
+  box.onkeydown = event => {
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      event.preventDefault();
+      // Les formulaires gardent la protection existante contre la fermeture accidentelle.
+      if (box.id !== "modal-overlay") close();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const controls = [...box.querySelectorAll('button, a[href], input, select, textarea, summary, [tabindex="0"]')]
+      .filter(el => !el.disabled && el.getClientRects().length && !el.closest("[hidden]"));
+    if (!controls.length) { event.preventDefault(); return; }
+    const first = controls[0], last = controls[controls.length - 1];
+    if (event.shiftKey && (document.activeElement === first || !box.contains(document.activeElement))) {
+      event.preventDefault(); last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || !box.contains(document.activeElement))) {
+      event.preventDefault(); first.focus();
+    }
+  };
+  const first = box.querySelector("button, input, select, textarea, [tabindex='0']");
+  if (first) first.focus();
+}
+function uiDialogClose(box) {
+  box._dialogActive = false;
+  if (box._parentDialog && box._parentDialog !== box) box._parentDialog.inert = false;
+  box._parentDialog = null;
+  if (box._returnFocus && box._returnFocus.isConnected) box._returnFocus.focus();
+  box._returnFocus = null;
 }
 
 
@@ -3860,11 +3902,16 @@ function _calEventRow(ev, userId) {
   const c = _calColor(ev.type);
   const st = _calStateStyle(ev.state);
   const time = _calEventTime(ev);
-  return `<button onclick="calEventClick('${ev.id}','${ev.kind}','${userId}')"
+  const company = ev.raw && (ev.raw.company_name || (ev.raw.companies && ev.raw.companies.name)) || "";
+  const title = company && typeof _crmTitreCourt === "function" ? _crmTitreCourt(ev.title, company) : ev.title;
+  const typeLabel = typeof CRM_CANAL !== "undefined" && ev.raw && CRM_CANAL[ev.raw.appt_type]
+    ? CRM_CANAL[ev.raw.appt_type].label : (actionTypeLabel(ev.type) || ev.type);
+  return `<button class="kd-cal-row" onclick="calEventClick('${ev.id}','${ev.kind}','${userId}')"
     style="display:flex;align-items:center;gap:0.6rem;width:100%;text-align:left;background:#fff;border:1px solid #E5E7EB;border-left:3px solid ${c.border};border-radius:6px;padding:0.5rem 0.7rem;margin-bottom:0.4rem;cursor:pointer;${st.css}">
-    <span style="font-size:0.78rem;color:#6B7280;width:3rem;flex-shrink:0;font-weight:600">${time || "journée"}</span>
-    <span style="flex:1;min-width:0;font-size:0.9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${st.prefix}${escapeHtml(ev.title)}</span>
-    <span style="font-size:0.66rem;padding:0.1rem 0.4rem;border-radius:4px;background:${c.bg};color:${c.color};flex-shrink:0">${escapeHtml(actionTypeLabel(ev.type) || ev.type)}</span>
+    ${company ? `<strong class="kd-field">${escapeHtml(company)}</strong>` : ""}
+    <span style="font-size:0.78rem;padding:0.1rem 0.4rem;border-radius:4px;background:${c.bg};color:${c.color}">${st.prefix}${escapeHtml(typeLabel)}</span>
+    ${title !== typeLabel ? `<span class="kd-cal-title">${escapeHtml(title)}</span>` : ""}
+    <span class="kd-field" style="font-size:0.78rem;color:#526174">${time || "Journée"}</span>
   </button>`;
 }
 
@@ -4088,7 +4135,7 @@ function _renderCalPlanning() {
     return `<div style="margin-bottom:1rem;border:1px solid #E5E7EB;border-radius:10px;overflow:hidden">
       <button onclick="_calPlanToggle('${b}')" style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:0.5rem;background:#F9FAFB;border:none;padding:0.65rem 0.9rem;cursor:pointer;text-align:left">
         <span style="font-weight:700;font-size:0.92rem;color:#111827">${isCollapsed ? "▸" : "▾"} ${BUCKETS[b].label}</span>
-        <span style="font-size:0.75rem;color:#6B7280;background:#E5E7EB;padding:0.1rem 0.5rem;border-radius:999px">${count}</span>
+        <span style="font-size:0.75rem;color:#374151;background:#E5E7EB;padding:0.1rem 0.5rem;border-radius:999px">${count}</span>
       </button>
       ${isCollapsed ? "" : `<div style="padding:0.5rem 0.9rem">${daysHtml}</div>`}
     </div>`;
@@ -4191,9 +4238,7 @@ const _SUITE_CHIPS = {
 function _suiteChipsForContext(ctx) {
   switch (ctx.context) {
     case "candidature":   // candidature manuelle + atelier Postuler
-      return { chips: ["relance", "rappel", "email", "rien", "cloturer"],
-               def: ctx.isEdit ? "rien" : "relance",
-               labels: { relance: `Relancer dans ${RELANCE_DEFAULT_DAYS} j` } };
+      return { chips: ["rappel", "email", "rien", "cloturer"], def: "rien" }; // 1.32 : plus de « Relancer »
     case "rdv_futur":     // création d'un RDV à venir
       return { chips: ["preparer", "rappel", "email", "rien"], def: "rien" };
     case "compte_rendu":  // édition d'un RDV passé / réponse reçue — dépend du résultat
@@ -4201,13 +4246,11 @@ function _suiteChipsForContext(ctx) {
       switch (ctx.result) {
         case "positif": return { chips: ["rdv", "rappel", "email", "rien", "cloturer"], def: "rien" };
         case "negatif": return { chips: ["cloturer", "rien", "email"], def: "cloturer" };
-        case "info":    return { chips: ["email", "rappel", "relance", "rien", "cloturer"], def: "email" };
-        default:        return { chips: ["relance", "rappel", "email", "rien", "cloturer"], def: "relance",
-                                 labels: { relance: "Relancer dans 7 j" }, days: { relance: 7 } };
+        case "info":    return { chips: ["email", "rappel", "rien", "cloturer"], def: "email" };
+        default:        return { chips: ["rappel", "email", "rien", "cloturer"], def: "rien" };
       }
     case "relance":       // mini-flow « Relancer » (page Candidatures + Aujourd'hui)
-      return { chips: ["relance", "rdv", "rien", "cloturer"], def: "relance",
-               labels: { relance: `Me re-relancer dans ${RELANCE_DEFAULT_DAYS} j` } };
+      return { chips: ["rdv", "rien", "cloturer"], def: "rien" };
     default:
       return { chips: ["rien"], def: "rien" };
   }

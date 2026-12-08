@@ -9,7 +9,7 @@
      • une candidature : appointments.appt_type = 'candidature',
        platform = 'gmail-campagne', cand_status = 'envoyee',
        job_url = lien Gmail du message envoyé (sert aussi d'anti-doublon) ;
-     • une tâche « Relancer <entreprise> » à J+10.
+     • plus aucune tâche « Relancer » (1.32 : demande d'Alain, elle encombrait l'interface).
    Rejouer l'inscription d'un même envoi ne crée rien de plus.
    ================================================================ */
 (function (racine, fabrique) {
@@ -248,19 +248,8 @@
       notes,
     });
 
-    let tache = null;
-    if (!STATUTS_CLOS.includes(e.statut)) {
-      tache = await db.creerTache({
-        company_id: soc.id,
-        appointment_id: cand.id,
-        title: "Relancer " + e.nom,
-        task_type: "relance",
-        due_date: dateRelance(e.date, o.relanceJours).toISOString(),
-        status: "todo",
-      });
-    }
     return { etat: "cree", nom: e.nom, entreprise: soc.id, entrepriseCreee,
-             candidature: cand.id, tache: tache && tache.id, relance: tache && tache.due_date };
+             candidature: cand.id };
   }
 
   // Importe toutes les lignes envoyées d'un CSV. Retourne le bilan.

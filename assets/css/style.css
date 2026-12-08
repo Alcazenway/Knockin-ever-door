@@ -323,7 +323,9 @@ a:hover { text-decoration: underline; }
   flex: 1;
   padding: 2rem;
   overflow-y: auto;
-  max-width: 1100px;
+  min-width: 0;
+  /* 1.31 : toute la largeur de la fenêtre, sans marge grise à droite. */
+  padding: 2rem clamp(1rem, 2.5vw, 2.5rem);
 }
 
 /* ── Hamburger mobile ─────────────────────────────────────── */
@@ -1430,8 +1432,9 @@ textarea { resize: vertical; min-height: 80px; }
 .btn-secondary { background: #F1F5F9; color: var(--text); }
 .btn-secondary:hover { background: #E2E8F0; }
 
-.btn-danger   { background: var(--red); color: white; }
-.btn-danger:hover   { background: #DC2626; }
+/* Rouge assombri : texte blanc lisible (WCAG AA ≥ 4,5:1). */
+.btn-danger   { background: #DC2626; color: white; }
+.btn-danger:hover   { background: #B91C1C; }
 
 .btn-sm { padding: 0.35rem 0.75rem; font-size: 0.82rem; }
 
@@ -2433,9 +2436,10 @@ textarea { resize: vertical; min-height: 80px; }
 }
 
 .toast.show { opacity: 1; transform: translateY(0); }
-.toast-success  { background: var(--green); color: white; }
-.toast-error    { background: var(--red); color: white; }
-.toast-warning  { background: #D97706; color: white; }
+/* Teintes assombries : texte blanc ≥ 4,5:1 (WCAG AA). */
+.toast-success  { background: #047857; color: white; }
+.toast-error    { background: #DC2626; color: white; }
+.toast-warning  { background: #B45309; color: white; }
 
 /* Barre d'actions persistante — haut droite */
 #action-bar {
@@ -3159,9 +3163,9 @@ body:has(#crm-drawer.open) #fab-add {
 .crm-tab.active { background: var(--primary); border-color: var(--primary); color: #fff; }
 .crm-tab-count {
   min-width: 1.5rem; padding: 0 .35rem; text-align: center;
-  background: rgba(0,0,0,.08); border-radius: 999px; font-size: .8rem;
+  background: rgba(0,0,0,.08); border-radius: 999px; font-size: .8rem; color: #4B5563;
 }
-.crm-tab.active .crm-tab-count { background: rgba(255,255,255,.25); }
+.crm-tab.active .crm-tab-count { background: rgba(0,0,0,.2); color: #fff; }
 
 /* ── Filtres ─────────────────────────────────────────────── */
 .crm-filtres {
@@ -3195,10 +3199,10 @@ body:has(#crm-drawer.open) #fab-add {
   background: var(--border); color: var(--text); border-radius: 999px;
   padding: 0 .45rem; font-size: .78rem;
 }
-.crm-group.retard .crm-group-head { color: var(--red); }
-.crm-group.retard .crm-group-head span { background: #FEE2E2; color: var(--red); }
+.crm-group.retard .crm-group-head { color: #B91C1C; }
+.crm-group.retard .crm-group-head span { background: #FEE2E2; color: #B91C1C; }
 .crm-group.today  .crm-group-head { color: var(--primary); }
-.crm-group.today  .crm-group-head span { background: #DBEAFE; color: var(--primary); }
+.crm-group.today  .crm-group-head span { background: #DBEAFE; color: var(--primary-dk); }
 
 .crm-year {
   font-weight: 700; color: var(--text-muted); font-size: .85rem;
@@ -3492,7 +3496,7 @@ body:has(#crm-drawer.open) #fab-add {
 .kd-item-txt { flex: 1; min-width: 0; }
 .kd-item-txt small { display: block; color: var(--text-muted); font-size: .78rem; margin-top: .1rem; }
 .kd-check { flex: none; width: 1.6rem; height: 1.6rem; border-radius: 50%; border: 1.5px solid var(--border);
-  background: #fff; cursor: pointer; font-size: .8rem; color: var(--green); display: inline-flex;
+  background: #fff; cursor: pointer; font-size: .8rem; color: #047857; display: inline-flex;
   align-items: center; justify-content: center; }
 .kd-check:hover { border-color: var(--green); background: var(--status-done-bg); }
 .kd-check.vide { border-color: transparent; background: none; cursor: default; color: inherit; }
@@ -3502,6 +3506,68 @@ body:has(#crm-drawer.open) #fab-add {
 .kd-plus { margin-top: .5rem; background: none; border: none; color: var(--primary); cursor: pointer; font: inherit; font-size: .85rem; padding: .2rem 0; }
 .kd-bas { margin-top: 1rem; font-size: .85rem; }
 .kd-bas a { color: var(--text-muted); }
+/* Accueil : commandes natives, lignes courtes et échéances anciennes repliables. */
+.kd-open { background: transparent; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; width: 100%; }
+.kd-open:focus-visible, .kd-overdue summary:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+.kd-open:hover { background: #F8FAFC; }
+.kd-open small { line-height: 1.5; }
+.kd-cols .kd-check:not(.vide) { min-width: 44px; min-height: 44px; }
+.kd-item .kd-open { padding: .25rem 0; min-height: 44px; }
+.kd-item.kd-open { min-height: 52px; }
+.kd-open strong, .kd-open span, .kd-open div { overflow-wrap: anywhere; }
+.kd-overdue { border-bottom: 1px solid var(--border); margin-bottom: .5rem; }
+.kd-overdue summary { cursor: pointer; padding: .75rem .25rem; color: #991B1B; font-weight: 600; }
+.kd-home-kpis { box-shadow: none; }
+.kd-home-kpis .kd-kpi { box-shadow: none; padding: .65rem .8rem; }
+.kd-home-kpis .kd-kpi b { font-size: 1.4rem; }
+/* Règle commune : identité sur sa première ligne, puis un champ par ligne. */
+.kd-field { display: block; min-width: 0; overflow-wrap: anywhere; }
+.kd-identity { display: flex; align-items: flex-start; gap: .55rem; min-width: 0; line-height: 1.45; }
+.kd-identity > strong { min-width: 0; overflow-wrap: anywhere; }
+.kd-identity > .crm-logo, .crm-row .kd-identity > .crm-logo, .crm-panel-head .kd-identity > .crm-logo { flex-shrink: 0; align-self: flex-start; margin: 0; }
+.kd-type-icon { flex: 0 0 26px; text-align: center; }
+.kd-item.kd-open { display: block; }
+.kd-item-txt > .kd-field { margin-top: .15rem; }
+.kd-item-txt small { color: #526174; }
+.kd-table-open { padding: .2rem 0; min-height: 44px; }
+.kd-table td { overflow-wrap: break-word; } /* ne coupe pas « Frontignan » au milieu */
+.kd-table th { vertical-align: top; }
+.kd-table .kd-nowrap { white-space: normal; }
+.kd-table .kd-statut { white-space: normal; }
+.crm-panel-identity { min-width: 0; flex: 1; }
+.crm-panel-head .kd-identity { font-size: 1.15rem; }
+.crm-contact { align-items: flex-start; flex-direction: column; gap: .25rem; overflow-wrap: anywhere; }
+.crm-form .crm-2col { grid-template-columns: minmax(0, 1fr); }
+.crm-form .crm-field-label { display: block; font-size: .85rem; font-weight: 600; margin: .85rem 0 .3rem; }
+.crm-form .crm-opt { color: #526174; }
+.crm-row-main.kd-open { padding: .55rem 0; }
+.crm-row-main .kd-field { margin-top: .15rem; }
+.crm-row-main .kd-identity { color: var(--text); }
+.crm-row-main .crm-row-note { white-space: pre-wrap; }
+.crm-fil-titre > .kd-field:first-child { font-weight: 600; }
+.crm-fil-titre .crm-tag { display: block; width: fit-content; margin: .25rem 0; }
+.crm-fil-edit { opacity: 1; }
+.crm-panel-box, .crm-form, .card, .modal { overflow-wrap: anywhere; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 3px solid #1D4ED8; outline-offset: 3px; }
+.off-offer-card > div:last-child { flex-direction: column; }
+.off-offer-card > div:last-child > div:last-child { white-space: normal !important; text-align: left !important; color: #526174 !important; }
+.off-offer-card .kd-field { margin-bottom: .15rem; }
+.kd-cal-row { flex-direction: column; align-items: flex-start !important; }
+.kd-cal-row .kd-cal-title { white-space: normal; overflow-wrap: anywhere; }
+.platform-profile-row { flex-direction: column; }
+@media (max-width: 700px) {
+  .kd-table-wrap { overflow: visible; }
+  .kd-table, .kd-table tbody { display: block; width: 100%; }
+  .kd-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .kd-table tr { display: flex; flex-direction: column; border-top: 1px solid var(--border); padding: .65rem .8rem; }
+  .kd-table-wrap .kd-table td { display: block; border: 0; padding: .15rem 0; }
+  .kd-table .kd-date-cell::before { content: attr(data-field) " : "; color: #526174; }
+  .crm-panel-head { gap: .5rem; }
+  .crm-panel-head-act { gap: .2rem; }
+  .crm-panel-head .kd-identity { font-size: 1rem; }
+  .crm-row .crm-cb { flex-shrink: 0; }
+  .crm-form input, .crm-form select, .crm-form textarea { min-width: 0; max-width: 100%; }
+}
 .kd-statut { display: inline-block; font-size: .74rem; font-weight: 600; padding: .1rem .5rem; border-radius: 9px; white-space: nowrap; }
 .kd-env { background: #DBEAFE; color: #1E40AF; }
 .kd-rep { background: #EDE9FE; color: #5B21B6; }
@@ -3527,4 +3593,55 @@ body:has(#crm-drawer.open) #fab-add {
 @media (max-width: 1000px) {
   .kd-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kd-cols { grid-template-columns: 1fr; }
+}
+
+/* ── 1.31.0 : tableaux sobres partout (Aujourd'hui, Candidatures, Entreprises) ── */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.kd-table td { padding: .7rem .8rem; }
+.kd-table th { padding: .7rem .8rem; }
+.kd-table .kd-identity > strong { font-weight: 700; }
+.kd-table td:first-child .kd-table-open { min-width: 14rem; }
+.kd-table .kd-cell-check { width: 3.2rem; padding-right: 0; }
+.kd-table .kd-cell-check + td .kd-table-open { min-width: 12rem; }
+.kd-table .kd-check:not(.vide) { min-width: 40px; min-height: 40px; }
+.kd-home-table { padding: 0; }
+.kd-home-table .kd-overdue { margin: 0; border-bottom: 1px solid var(--border); }
+.kd-home-table .kd-overdue summary { padding: .7rem .8rem; background: #FEF2F2; }
+.kd-home-table .kd-overdue[open] summary { border-bottom: 1px solid var(--border); }
+.kd-plus-table { display: block; margin: 0; padding: .7rem .8rem; border-top: 1px solid var(--border); width: 100%; text-align: left; }
+.kd-table-vide { margin: 0; padding: 1rem .8rem; }
+.kd-home-kpis { margin-bottom: .8rem; }
+@media (min-width: 701px) {
+  .kd-table .kd-nowrap, .kd-table .kd-statut { white-space: nowrap; }
+  .kd-table .kd-table-open { display: flex; align-items: center; }
+  .kd-table .kd-table-open .kd-identity { align-items: center; }
+}
+@media (max-width: 700px) {
+  .kd-table tr { position: relative; }
+  .kd-table tr:has(> .kd-cell-check) { padding-right: 3.6rem; }
+  .kd-table-wrap .kd-table td.kd-cell-check { position: absolute; top: .55rem; right: .6rem; width: auto; padding: 0; }
+  .kd-table td:first-child .kd-table-open, .kd-table .kd-cell-check + td .kd-table-open { min-width: 0; }
+  .kd-table tbody tr:first-child { border-top: 0; }
+}
+
+/* ── 1.32.0 : menu du bouton ＋ et masquage pendant les fiches/fenêtres ── */
+.kd-add-menu { position: absolute; top: calc(100% + .5rem); right: 0; z-index: 260; display: grid; gap: .45rem;
+  width: 16.5rem; padding: .55rem; background: var(--card-bg); border: 1px solid var(--border); border-radius: 14px;
+  box-shadow: 0 12px 32px rgba(15,23,42,.18); }
+#action-bar { position: fixed; }
+#action-bar .kd-add-menu { position: absolute; }
+.kd-add-item { display: flex; align-items: center; gap: .7rem; width: 100%; min-height: 3.1rem; padding: .45rem .7rem;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--card-bg); color: var(--text);
+  font: inherit; font-weight: 600; font-size: .95rem; text-align: left; cursor: pointer; }
+.kd-add-item:hover, .kd-add-item:focus-visible { border-color: var(--primary); background: #F5F8FF; }
+.kd-add-icone { flex: 0 0 2.1rem; height: 2.1rem; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 1.1rem; }
+body:has(#modal-overlay.show) #fab-add, body:has(#crm-panel.open) #fab-add, body.crm-panel-open #fab-add,
+body:has(#sidebar.open) #fab-add, body:has(#crm-drawer.open) #fab-add,
+body:has(#modal-overlay.show) .kd-add-menu, body:has(#crm-panel.open) .kd-add-menu { display: none !important; }
+.kd-table-commune td[data-field="Poste"] { min-width: 9rem; }
+@media (max-width: 700px) {
+  .kd-add-menu { width: min(16.5rem, calc(100vw - 2rem)); }
+  .kd-table-commune td[data-field="Poste"] { min-width: 0; }
+  .kd-table-commune td[data-field]:not(.kd-date-cell)::before { content: attr(data-field) " : "; color: #526174; }
+  .kd-table-wrap .kd-table-commune td.kd-vide { display: none; }
 }

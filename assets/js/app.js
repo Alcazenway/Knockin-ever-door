@@ -7,7 +7,7 @@ let currentPage = "aujourdhui";
 window._initSearch = new URLSearchParams(location.search);
 
 function fabAdd() {
-  // Deux formulaires seulement : « ＋ Échange » et « ＋ Action à faire ».
+  // 1.32 : menu Nouvelle candidature / Nouvel échange / Nouvelle action.
   if (currentUser) crmAddMenu();
 }
 

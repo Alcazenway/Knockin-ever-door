@@ -336,7 +336,7 @@ async function crmLoad(userId, force = false) {
   });
   const items = []
     .concat(appts.map(_crmFromAppointment))
-    .concat(tasks.map(_crmFromTask))
+    .concat(tasks.filter(t => !_crmTacheRelance(t)).map(_crmFromTask))
     .concat(lActions.map(_crmFromLegacyAction))
     .concat(lApps.map(_crmFromLegacyApplication))
     .concat(lVisits.map(_crmFromLegacyVisit))
@@ -355,6 +355,13 @@ async function crmLoad(userId, force = false) {
   } catch (_) { window._crm.emailError = true; }
   _crmBuildDossiers();
   return window._crm;
+}
+
+// 1.32 : les tâches « Relancer » encore ouvertes ne s'affichent plus nulle part (demande d'Alain).
+// Elles restent en base jusqu'au nettoyage par sql/nettoyage_v1.32.0_relances.sql (non exécuté) ; les relances faites restent dans l'historique.
+function _crmTacheRelance(t) {
+  return !!t && t.status !== "done"
+      && (t.task_type === "relance" || /^\s*relancer\b/i.test(t.title || ""));
 }
 
 // Regroupe les items par entreprise, calcule dernier échange et prochaine action.
@@ -481,7 +488,6 @@ async function renderSuivi(userId) {
     <div class="page-header">
       <div>
         <h1>Mon suivi</h1>
-        <p>Ce que j'ai fait · ce que je fais · ce que je dois faire</p>
       </div>
       <div class="crm-head-actions">
         <button class="btn btn-primary" onclick="crmEchangeForm()">＋ Échange</button>
@@ -522,7 +528,7 @@ function _crmRenderShell() {
   const c = _crmCompteurs();
   root.innerHTML = `
     <div class="crm-bar">
-      <input id="crm-q" class="crm-search" type="search" autocomplete="off"
+      <input id="crm-q" class="crm-search" type="search" autocomplete="off" aria-label="Rechercher dans le suivi"
              placeholder="🔎 Rechercher : entreprise, poste, un mot dit au téléphone…"
              value="${_crmEsc(window._crmQuery)}" oninput="crmSetQuery(this.value)">
       <div class="crm-tabs">
@@ -677,9 +683,15 @@ function _crmBtnEdit(it, mini = true) {
 // Le titre répète souvent le nom de l'entreprise (« Relancer · groupe AT PATRIMOINE »)
 // alors que la ligne l'affiche déjà : on le retire pour ne rien lire deux fois.
 function _crmTitreCourt(titre, nom) {
-  const t = String(titre || "").trim();
+  const t = String(titre || "").replace(/\s*\(à faire\)\s*$/i, "").trim();
   const cible = _crmNorm(nom);
   if (!t || !cible) return t;
+  // Retirer d'abord le nom complet : il peut lui-même contenir un tiret.
+  const nomComplet = String(nom || "").trim();
+  if (t.toLocaleLowerCase().endsWith(nomComplet.toLocaleLowerCase())) {
+    const debut = t.slice(0, -nomComplet.length).replace(/[\s·—–-]+$/, "");
+    if (debut) return debut;
+  }
   // 1) Segments séparés par ·, —, – ou - strictement égaux au nom de l'entreprise.
   let reste = t.split(/\s*[·—–]\s*/).filter(p => _crmNorm(p) !== cible).join(" · ").trim();
   if (!reste) return t;
@@ -708,33 +720,23 @@ function _crmLigne(o) {
   return `
   <div class="crm-row ${o.cls || ""} ${sel ? "sel" : ""}" data-sel="${o.selId}">
     <label class="crm-cb" onclick="event.stopPropagation()">
-      <input type="checkbox" ${sel ? "checked" : ""} onclick="crmToggleSel('${o.selId}', this.checked, event)">
+      <input type="checkbox" aria-label="Sélectionner ${_crmEsc(o.nom || o.titre || "cet élément")}" ${sel ? "checked" : ""} onclick="crmToggleSel('${o.selId}', this.checked, event)">
     </label>
-    ${_crmLogo(o.companyId, o.nom, 30)}
-    <div class="crm-row-main" onclick="crmOpenDossier('${_crmEsc(o.dossier)}')">
-      <div class="crm-row-quand">
-        ${o.date ? _crmJourCourt(o.date) : "date inconnue"}${o.heure ? " · " + o.heure : ""}
-        ${o.date ? `<span class="crm-row-rel">${_crmIlYA(o.date)}</span>` : ""}
-      </div>
-      <div class="crm-row-titre">
-        <span class="crm-canal" title="${c ? _crmEsc(c.label) : ""}">${c ? c.emoji : "•"}</span>
-        ${nomVisible ? `<strong>${_crmEsc(o.nom)}${!o.ville && o.titre ? " —" : ""}</strong>` : ""}
-        ${o.ville ? `<span class="crm-row-city">${_crmEsc(o.ville)}${o.titre ? " —" : ""}</span>` : ""}
-        ${o.titre ? `<span class="crm-row-objet">${_crmEsc(o.titre)}</span>` : ""}
-        ${(o.tags || []).filter(Boolean).join("")}
-      </div>
-      ${o.resume ? `<div class="crm-row-note">${_crmEsc(o.resume)}</div>` : ""}
-      ${o.suite ? `<div class="crm-row-next">${o.suite}</div>` : ""}
-    </div>
+    <button class="crm-row-main kd-open" onclick="crmOpenDossier('${_crmEsc(o.dossier)}')">
+      ${_crmIdentite(o.companyId, nomVisible ? o.nom : "Sans entreprise", 30)}
+      ${_crmChamps([c ? c.label : "", o.titre, o.ville])}
+      <span class="crm-row-quand kd-field">${o.date ? _crmJour(o.date) : "Date inconnue"}${o.heure ? " à " + o.heure : ""}</span>
+      ${(o.tags || []).filter(Boolean).map(t => `<span class="kd-field">${t}</span>`).join("")}
+      ${o.resume ? `<span class="crm-row-note kd-field">${_crmEsc(o.resume)}</span>` : ""}
+      ${o.suite ? `<span class="crm-row-next kd-field">${o.suite}</span>` : ""}
+    </button>
   </div>`;
 }
 
 // Étiquette « ➡️ prochaine action » ou son absence, commune aux trois onglets.
 function _crmSuiteHtml(prochaine, nom) {
   if (!prochaine) return `<span class="crm-nothing">⚠️ Rien de prévu</span>`;
-  return `➡️ ${_crmEsc(_crmTitreCourt(prochaine.titre, nom))} — `
-    + `<strong>${_crmJourCourt(prochaine.date)}</strong> `
-    + `<span class="crm-row-rel">${_crmIlYA(prochaine.date)}</span>`;
+  return _crmChamps([_crmTitreCourt(prochaine.titre, nom), _crmJour(prochaine.date)]);
 }
 
 // ── Onglet À faire ────────────────────────────────────────────
@@ -828,7 +830,6 @@ function _crmRenderFloatBar() {
       <button class="btn btn-primary btn-sm"   onclick="crmSelAction('echange')">＋ Échange</button>
       <button class="btn btn-secondary btn-sm" onclick="crmSelAction('fiche')">✏️ Fiche entreprise</button>`;
     actions += `
-      <button class="btn btn-secondary btn-sm" onclick="crmBulk('relancer')">⏰ Relancer dans 7 jours</button>
       <button class="btn btn-secondary btn-sm" onclick="crmBulk('classer')">📁 Classer sans suite</button>`;
   } else {
     if (item && !item.legacy) actions += `<button class="btn btn-secondary btn-sm" onclick="crmSelAction('modifier')">✏️ Modifier</button>`;
@@ -1326,7 +1327,7 @@ function _crmSyncSelAllBox() {
 
 function _crmListHead(n) {
   return `<div class="crm-listhead">
-    <label><input type="checkbox" id="crm-selall" onchange="crmSelAll(this.checked)"> Tout sélectionner</label>
+    <label for="crm-selall"><input type="checkbox" id="crm-selall" onchange="crmSelAll(this.checked)"> Tout sélectionner</label>
     <span>${n} ligne${n > 1 ? "s" : ""}</span>
   </div>`;
 }
@@ -1394,27 +1395,6 @@ async function crmSupprimer(id) {
   } catch (e) { showToast("Échec : " + (e.message || e), "error"); }
 }
 
-// Crée une relance datée sur un dossier.
-async function crmRelancer(dossierKey, jours) {
-  const d = window._crm.dossierByKey.get(dossierKey);
-  if (!d) return;
-  if (!_crmDossierReel(d)) { showToast("Ces éléments ne sont rattachés à aucune entreprise.", "error"); return; }
-  try {
-    const companyId = await _crmEnsureCompany(d.nom, d.companyId);
-    const due = _crmPlusJours(jours);
-    const t = await createTask(window._crmUser, {
-      company_id: companyId,
-      title: "Relancer " + d.nom,
-      task_type: "relance",
-      due_date: due.toISOString(),
-      status: "todo",
-    });
-    if (typeof _syncPushTask === "function") await _syncPushTask(t);
-    showToast("Relance prévue le " + _crmJour(due));
-    await crmRefresh();
-  } catch (e) { showToast("Échec : " + (e.message || e), "error"); }
-}
-
 // ── Actions en masse ──────────────────────────────────────────
 async function crmBulk(action) {
   const ids = Array.from(window._crmSel);
@@ -1430,8 +1410,7 @@ async function crmBulk(action) {
         const d = window._crm.dossierByKey.get(key);
         if (!d) { ko++; continue; }
         if (!_crmDossierReel(d)) { ko++; continue; }
-        if (action === "relancer") { await _crmRelanceSilencieuse(d, 7); ok++; }
-        else if (action === "classer") {
+        if (action === "classer") {
           const cid = await _crmEnsureCompany(d.nom, d.companyId);
           await updateCompany(cid, { status: "closed" });
           ok++;
@@ -1467,16 +1446,6 @@ async function crmBulk(action) {
   }
   showToast(ok + " traité(s)" + (ko ? " · " + ko + " ignoré(s)" : ""), ko && !ok ? "error" : "success");
   await crmRefresh();
-}
-
-async function _crmRelanceSilencieuse(d, jours) {
-  const companyId = await _crmEnsureCompany(d.nom, d.companyId);
-  const due = _crmPlusJours(jours);
-  const t = await createTask(window._crmUser, {
-    company_id: companyId, title: "Relancer " + d.nom,
-    task_type: "relance", due_date: due.toISOString(), status: "todo",
-  });
-  if (typeof _syncPushTask === "function") await _syncPushTask(t);
 }
 
 // Retrouve l'entreprise par son nom, la crée si elle n'existe pas encore.
@@ -1532,10 +1501,9 @@ function crmOpenDossier(key) {
     <div class="crm-panel-back" onclick="crmCloseDossier()"></div>
     <div class="crm-panel-box">
       <div class="crm-panel-head">
-        ${_crmLogo(d.companyId, d.nom, 44)}
-        <div>
-          <h2>${_crmEsc(d.nom)}</h2>
-          <p>${_crmEsc([d.city, d.poste].filter(Boolean).join(" · ")) || "&nbsp;"}</p>
+        <div class="crm-panel-identity">
+          <h2>${_crmIdentite(d.companyId, d.nom, 32)}</h2>
+          <p>${_crmChamps([String(d.poste || "").replace(/^candidature(?: spontan[ée]e)?\s*[—·-]?\s*/i, ""), d.city])}</p>
         </div>
         <div class="crm-panel-head-act">
           <button class="crm-panel-close" onclick="crmCompanyForm('${_crmEsc(key)}')"
@@ -1545,8 +1513,7 @@ function crmOpenDossier(key) {
       </div>
 
       ${d.prochaine ? `<div class="crm-panel-next">
-          ➡️ Prochaine action : <strong>${_crmEsc(d.prochaine.titre)}</strong>
-          — ${_crmJour(d.prochaine.date)} <span class="crm-row-rel">${_crmIlYA(d.prochaine.date)}</span>
+          ${_crmChamps([_crmTitreCourt(d.prochaine.titre, d.nom), _crmJour(d.prochaine.date)])}
         </div>` : `<div class="crm-panel-next vide">⚠️ Rien de prévu sur ce dossier</div>`}
 
       <div class="crm-panel-contacts">
@@ -1581,6 +1548,7 @@ function crmOpenDossier(key) {
     </div>`;
   panel.classList.add("open");
   document.body.classList.add("crm-panel-open");
+  if (typeof uiDialogOpen === "function") uiDialogOpen(panel, crmCloseDossier);
   _crmChargerLieux();
   _crmRemplirLieu(d);
 }
@@ -1588,6 +1556,7 @@ function crmOpenDossier(key) {
 function crmCloseDossier() {
   const p = document.getElementById("crm-panel");
   if (p) p.classList.remove("open");
+  if (p && typeof uiDialogClose === "function") uiDialogClose(p);
   document.body.classList.remove("crm-panel-open");
   window._crmDossier = null;
 }
@@ -1598,9 +1567,8 @@ function _crmFilItem(it) {
   const todo = it.bucket === "todo";
   return `
   <div class="crm-fil ${todo ? "todo" : ""}">
-    <div class="crm-fil-date">${_crmJourCourt(it.date)}</div>
     <div class="crm-fil-body">
-      <div class="crm-fil-titre">${c.emoji} ${_crmEsc(it.titre)}
+      <div class="crm-fil-titre">${_crmObjetAccueil(it)}${_crmChamps([_crmJour(it.date)])}
         ${_crmBtnEdit(it, false)}
         ${it.qui ? `<span class="crm-tag">👤 ${_crmEsc(it.qui)}</span>` : ""}
         ${todo ? `<span class="crm-tag warn">${it.date && it.date < new Date() ? "à faire · en retard" : "à faire"}</span>` : ""}
@@ -1659,56 +1627,52 @@ function crmEchangeForm(dossierKey, itemId, opts = {}) {
   showModal(`
     <div class="crm-form">
       <h2>${edition ? "Modifier l'échange" : "＋ Échange"}</h2>
-      <p class="crm-muted">${edition
-        ? "Corrigez ce que vous voulez, puis enregistrez."
-        : "Ce qui s'est passé — peu importe le canal."}</p>
 
-      <label>Quand</label>
       <div class="crm-2col">
-        <input type="date" id="crm-e-date" value="${_crmDateInput(quand)}">
-        <input type="time" id="crm-e-heure" value="${p(quand.getHours())}:${p(quand.getMinutes())}">
+        <div><label for="crm-e-date">Date</label><input type="date" id="crm-e-date" value="${_crmDateInput(quand)}"></div>
+        <div><label for="crm-e-heure">Heure</label><input type="time" id="crm-e-heure" value="${p(quand.getHours())}:${p(quand.getMinutes())}"></div>
       </div>
 
-      <label>Avec qui / quelle entreprise</label>
+      <label for="crm-e-societe">Avec qui / quelle entreprise</label>
       <input type="text" id="crm-e-societe" list="crm-societes" autocomplete="off"
              placeholder="Nom de l'entreprise" value="${_crmEsc(nomSoc)}">
       <datalist id="crm-societes">
         ${S.companies.slice(0, 800).map(c => `<option value="${_crmEsc(c.name)}"></option>`).join("")}
       </datalist>
 
-      <label>Ville <span class="crm-opt">— situe l'entreprise et permet d'en voir le lieu</span></label>
+      <label for="crm-e-ville">Ville <span class="crm-opt">— situe l'entreprise et permet d'en voir le lieu</span></label>
       <input type="text" id="crm-e-ville" autocomplete="off" placeholder="ex : Pérols"
              value="${_crmEsc(villeInit)}">
 
-      <label>Personne rencontrée <span class="crm-opt">(facultatif — créée si elle n'existe pas)</span></label>
+      <label for="crm-e-contact">Personne rencontrée <span class="crm-opt">(facultatif — créée si elle n'existe pas)</span></label>
       <input type="text" id="crm-e-contact" list="crm-contacts" autocomplete="off"
              placeholder="Prénom Nom de l'interlocuteur" value="${_crmEsc(liesNoms)}">
       <datalist id="crm-contacts">
         ${S.contacts.slice(0, 800).map(c => `<option value="${_crmEsc(c.full_name || "")}"></option>`).join("")}
       </datalist>
 
-      <label>Comment</label>
-      <div class="crm-choix" id="crm-e-canal">
+      <div class="crm-field-label" id="crm-e-canal-label">Comment</div>
+      <div class="crm-choix" role="group" aria-labelledby="crm-e-canal-label" id="crm-e-canal">
         ${choix.map(ch => `
           <button type="button" class="crm-choix-btn ${ch.key === canal ? "on" : ""}" data-k="${ch.key}"
                   onclick="_crmPickCanal('${ch.key}')">${ch.emoji} ${ch.label}</button>`).join("")}
       </div>
 
-      <label>Objet <span class="crm-opt">(poste, sujet — facultatif)</span></label>
+      <label for="crm-e-objet">Objet <span class="crm-opt">(poste, sujet — facultatif)</span></label>
       <input type="text" id="crm-e-objet" placeholder="ex : Chef d'équipe logistique"
              value="${_crmEsc(it ? it.titre : "")}">
 
       <div id="crm-e-url-bloc" ${canal === "candidature" ? "" : "hidden"}>
-        <label>Lien de l'annonce</label>
+        <label for="crm-e-url">Lien de l'annonce</label>
         <input type="text" id="crm-e-url" placeholder="https://…" value="${_crmEsc(raw.job_url || "")}">
       </div>
 
-      <label>Ce qui s'est dit</label>
+      <label for="crm-e-notes">Ce qui s'est dit</label>
       <textarea id="crm-e-notes" rows="4"
         placeholder="Le compte-rendu, en clair. C'est ce que vous relirez avant le prochain contact.">${_crmEsc(raw.notes || "")}</textarea>
 
-      <label>Résultat</label>
-      <div class="crm-choix" id="crm-e-res">
+      <div class="crm-field-label" id="crm-e-res-label">Résultat</div>
+      <div class="crm-choix" role="group" aria-labelledby="crm-e-res-label" id="crm-e-res">
         <button type="button" class="crm-choix-btn ${it && it.resultat ? "" : "on"}" data-k=""
                 onclick="_crmPickRes('')">— Aucun</button>
         ${Object.keys(CRM_RESULTAT).map(k => `
@@ -1717,16 +1681,15 @@ function crmEchangeForm(dossierKey, itemId, opts = {}) {
       </div>
 
       <div class="crm-apres">
-        <label>Et après ?</label>
-        <div class="crm-choix" id="crm-e-suite">
+        <div class="crm-field-label" id="crm-e-suite-label">Et après ?</div>
+        <div class="crm-choix" role="group" aria-labelledby="crm-e-suite-label" id="crm-e-suite">
           <button type="button" class="crm-choix-btn on" data-k="rien"    onclick="_crmPickSuite('rien')">Rien pour l'instant</button>
-          <button type="button" class="crm-choix-btn"    data-k="relance" onclick="_crmPickSuite('relance')">⏰ Relancer</button>
           <button type="button" class="crm-choix-btn"    data-k="rdv"     onclick="_crmPickSuite('rdv')">🤝 Prévoir un RDV</button>
         </div>
         <div id="crm-e-suite-champs" hidden>
           <div class="crm-2col">
-            <input type="date" id="crm-e-suite-date" value="${_crmDateInput(_crmPlusJours(7))}">
-            <input type="time" id="crm-e-suite-heure" value="09:00">
+            <div><label for="crm-e-suite-date">Date</label><input type="date" id="crm-e-suite-date" value="${_crmDateInput(_crmPlusJours(7))}"></div>
+            <div><label for="crm-e-suite-heure">Heure</label><input type="time" id="crm-e-suite-heure" value="09:00"></div>
           </div>
         </div>
       </div>
@@ -1845,15 +1808,10 @@ async function crmEchangeSave() {
     if (typeof _syncPushAppt === "function") await _syncPushAppt(appt);
 
     // « Et après ? »
-    if (F.suite === "relance" || F.suite === "rdv") {
+    // 1.32 : plus de relance automatique ni de choix « Relancer » (demande d'Alain).
+    if (F.suite === "rdv") {
       const suiteDate = _crmLireDateHeure("crm-e-suite-date", "crm-e-suite-heure") || _crmPlusJours(7);
-      if (F.suite === "relance") {
-        const t = await createTask(window._crmUser, {
-          company_id: companyId, title: "Relancer " + nom,
-          task_type: "relance", due_date: suiteDate.toISOString(), status: "todo",
-        });
-        if (typeof _syncPushTask === "function") await _syncPushTask(t);
-      } else {
+      {
         const r = await createAppointment(window._crmUser, {
           company_id: companyId, title: objet ? ("RDV — " + objet) : ("RDV " + nom),
           appt_type: "entretien", channel: "en_personne",
@@ -1861,13 +1819,6 @@ async function crmEchangeSave() {
         }, contactIds);
         if (typeof _syncPushAppt === "function") await _syncPushAppt(r);
       }
-    } else if (nouvelleCand) {
-      // Relance automatique à J+10 après l'envoi (v1.25).
-      const due = new Date(quand); due.setDate(due.getDate() + CRM_RELANCE_JOURS); due.setHours(9, 0, 0, 0);
-      await createTask(window._crmUser, {
-        company_id: companyId, appointment_id: appt.id, title: "Relancer " + nom,
-        task_type: "relance", due_date: due.toISOString(), status: "todo",
-      });
     }
 
     closeModal();
@@ -1909,30 +1860,28 @@ function crmActionForm(dossierKey, itemId, opts = {}) {
   showModal(`
     <div class="crm-form">
       <h2>${edition ? "Modifier l'action" : "＋ Action à faire"}</h2>
-      <p class="crm-muted">Trois champs, pas un de plus.</p>
 
-      <label>Quoi</label>
+      <label for="crm-a-titre">Quoi</label>
       <input type="text" id="crm-a-titre" placeholder="ex : Rappeler le responsable d'atelier"
              value="${_crmEsc(it ? it.titre : "")}">
 
-      <label>Quand</label>
       <div class="crm-2col">
-        <input type="date" id="crm-a-date" value="${_crmDateInput(quand)}">
-        <input type="time" id="crm-a-heure" value="${p(quand.getHours())}:${p(quand.getMinutes())}">
+        <div><label for="crm-a-date">Date</label><input type="date" id="crm-a-date" value="${_crmDateInput(quand)}"></div>
+        <div><label for="crm-a-heure">Heure</label><input type="time" id="crm-a-heure" value="${p(quand.getHours())}:${p(quand.getMinutes())}"></div>
       </div>
 
-      <label>Pour quelle entreprise <span class="crm-opt">(facultatif)</span></label>
+      <label for="crm-a-societe">Pour quelle entreprise <span class="crm-opt">(facultatif)</span></label>
       <input type="text" id="crm-a-societe" list="crm-societes-a" autocomplete="off"
              value="${_crmEsc(it ? it.company : (d ? d.nom : (opts.company || "")))}" placeholder="Nom de l'entreprise">
       <datalist id="crm-societes-a">
         ${S.companies.slice(0, 800).map(c => `<option value="${_crmEsc(c.name)}"></option>`).join("")}
       </datalist>
 
-      <label>Ville <span class="crm-opt">(facultatif)</span></label>
+      <label for="crm-a-ville">Ville <span class="crm-opt">(facultatif)</span></label>
       <input type="text" id="crm-a-ville" autocomplete="off" placeholder="ex : Pérols"
              value="${_crmEsc(villeInitA)}">
 
-      <label>Note <span class="crm-opt">(facultatif)</span></label>
+      <label for="crm-a-notes">Note <span class="crm-opt">(facultatif)</span></label>
       <textarea id="crm-a-notes" rows="2">${_crmEsc(raw.notes || "")}</textarea>
 
       <div class="modal-actions">
@@ -1991,27 +1940,27 @@ function crmCompanyForm(dossierKey) {
       <h2>Fiche entreprise</h2>
       <p class="crm-muted">${d.companyId ? "" : "Cette entreprise n'existe pas encore en fiche : elle sera créée."}</p>
 
-      <label>Nom</label>
+      <label for="crm-c-nom">Nom</label>
       <input type="text" id="crm-c-nom" value="${_crmEsc(c.name || d.nom)}">
 
       <div class="crm-2col eq">
-        <div><label>Ville</label><input type="text" id="crm-c-ville" value="${_crmEsc(c.city || "")}"></div>
-        <div><label>Statut</label>
+        <div><label for="crm-c-ville">Ville</label><input type="text" id="crm-c-ville" value="${_crmEsc(c.city || "")}"></div>
+        <div><label for="crm-c-statut">Statut</label>
           <select id="crm-c-statut">
             ${STATUTS.map(s => `<option value="${s.v}" ${(c.status || "prospect") === s.v ? "selected" : ""}>${s.l}</option>`).join("")}
           </select>
         </div>
       </div>
 
-      <label>Adresse</label>
+      <label for="crm-c-adresse">Adresse</label>
       <input type="text" id="crm-c-adresse" value="${_crmEsc(c.address || "")}">
 
       <div class="crm-2col eq">
-        <div><label>Téléphone</label><input type="text" id="crm-c-tel" value="${_crmEsc(c.phone || "")}"></div>
-        <div><label>Email</label><input type="text" id="crm-c-mail" value="${_crmEsc(c.email || "")}"></div>
+        <div><label for="crm-c-tel">Téléphone</label><input type="text" id="crm-c-tel" value="${_crmEsc(c.phone || "")}"></div>
+        <div><label for="crm-c-mail">Email</label><input type="text" id="crm-c-mail" value="${_crmEsc(c.email || "")}"></div>
       </div>
 
-      <label>Site web
+      <label for="crm-c-site">Site web
         <span class="crm-opt">— c'est lui qui fait apparaître le logo de l'entreprise</span>
       </label>
       <input type="text" id="crm-c-site" value="${_crmEsc(c.website || "")}"
@@ -2020,7 +1969,7 @@ function crmCompanyForm(dossierKey) {
          href="https://www.google.com/search?q=${encodeURIComponent((c.name || d.nom) + " site officiel")}">
         🔎 Chercher le site de ${_crmEsc(c.name || d.nom)}</a>
 
-      <label>Notes</label>
+      <label for="crm-c-notes">Notes</label>
       <textarea id="crm-c-notes" rows="3">${_crmEsc(c.notes || "")}</textarea>
 
       ${d.companyId ? `
@@ -2080,15 +2029,15 @@ function crmContactForm(companyId, contactId) {
   showModal(`
     <div class="crm-form">
       <h2>${contactId ? "Modifier le contact" : "＋ Contact"}</h2>
-      <label>Nom</label>
+      <label for="crm-k-nom">Nom</label>
       <input type="text" id="crm-k-nom" value="${_crmEsc(c.full_name || "")}" placeholder="Prénom Nom">
-      <label>Fonction <span class="crm-opt">(facultatif)</span></label>
+      <label for="crm-k-role">Fonction <span class="crm-opt">(facultatif)</span></label>
       <input type="text" id="crm-k-role" value="${_crmEsc(c.role || "")}" placeholder="ex : Responsable d'exploitation">
       <div class="crm-2col eq">
-        <div><label>Téléphone</label><input type="text" id="crm-k-tel" value="${_crmEsc(c.phone || "")}"></div>
-        <div><label>Email</label><input type="text" id="crm-k-mail" value="${_crmEsc(c.email || "")}"></div>
+        <div><label for="crm-k-tel">Téléphone</label><input type="text" id="crm-k-tel" value="${_crmEsc(c.phone || "")}"></div>
+        <div><label for="crm-k-mail">Email</label><input type="text" id="crm-k-mail" value="${_crmEsc(c.email || "")}"></div>
       </div>
-      <label>Notes <span class="crm-opt">(facultatif)</span></label>
+      <label for="crm-k-notes">Notes <span class="crm-opt">(facultatif)</span></label>
       <textarea id="crm-k-notes" rows="2">${_crmEsc(c.notes || "")}</textarea>
       <div class="modal-actions">
         ${contactId ? `<button class="btn btn-danger" style="margin-right:auto"
@@ -2152,7 +2101,7 @@ function crmMergeForm(dossierKey) {
          (échanges, actions, contacts, offres) sera déplacé vers la fiche choisie,
          puis <strong>${_crmEsc(d.nom)}</strong> sera supprimée. Aucun échange n'est perdu.</p>
 
-      <label>Garder cette fiche</label>
+      <label for="crm-m-cible">Garder cette fiche</label>
       <select id="crm-m-cible">
         <option value="">— Choisir l'entreprise à conserver —</option>
         ${autres.map(c => `<option value="${c.id}">${_crmEsc(c.name)}${c.city ? " — " + _crmEsc(c.city) : ""}</option>`).join("")}
@@ -2195,7 +2144,7 @@ function crmApres(dossierKey, nom) {
       <p class="crm-muted">${_crmEsc(nom || "")}</p>
       <div class="crm-apres-choix">
         <button class="btn btn-secondary" onclick="closeModal()">Rien pour l'instant</button>
-        <button class="btn btn-primary" onclick="closeModal();crmRelancer('${_crmEsc(dossierKey)}',7)">⏰ Relancer dans 7 jours</button>
+        <button class="btn btn-primary" onclick="closeModal();crmActionForm('${_crmEsc(dossierKey)}')">📌 Nouvelle action</button>
         <button class="btn btn-primary" onclick="closeModal();crmEchangeForm('${_crmEsc(dossierKey)}')">🤝 Noter un échange</button>
       </div>
     </div>`);
@@ -2207,28 +2156,57 @@ function crmApres(dossierKey, nom) {
 // ================================================================
 
 // Menu du bouton ＋ : deux entrées, plus les anciens formulaires en secours.
-async function crmAddMenu() {
+// 1.32 : le bouton rond « ＋ » ouvre un petit menu à trois choix de même taille
+// (remplace les trois boutons d'en-tête). Il se ferme au clic extérieur ou sur Échap.
+const CRM_AJOUTS = [
+  { k: "cand",    icone: "📨", teinte: "#DBEAFE", label: "Nouvelle candidature" },
+  { k: "echange", icone: "💬", teinte: "#DCFCE7", label: "Nouvel échange" },
+  { k: "action",  icone: "📌", teinte: "#FEF3C7", label: "Nouvelle action" },
+];
+function crmAddMenu() {
+  const fab = document.getElementById("fab-add");
+  const ouvert = document.getElementById("kd-add-menu");
+  if (ouvert) { crmAddMenuFermer(); return; }
+  const menu = document.createElement("div");
+  menu.id = "kd-add-menu";
+  menu.className = "kd-add-menu";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", "Ajouter");
+  menu.innerHTML = CRM_AJOUTS.map(a => `<button type="button" role="menuitem" class="kd-add-item" onclick="crmAddChoix('${a.k}')">
+      <span class="kd-add-icone" style="background:${a.teinte}" aria-hidden="true">${a.icone}</span><span>${a.label}</span></button>`).join("");
+  (fab && fab.parentElement ? fab.parentElement : document.body).appendChild(menu);
+  if (fab) fab.setAttribute("aria-expanded", "true");
+  menu.addEventListener("keydown", e => {
+    const items = [...menu.querySelectorAll(".kd-add-item")];
+    const i = items.indexOf(document.activeElement);
+    if (e.key === "Escape") { e.preventDefault(); crmAddMenuFermer(); if (fab) fab.focus(); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+  });
+  menu.querySelector(".kd-add-item").focus();
+  setTimeout(() => document.addEventListener("click", _crmAddMenuDehors, true), 0);
+}
+function _crmAddMenuDehors(e) {
+  const menu = document.getElementById("kd-add-menu");
+  if (!menu || menu.contains(e.target) || (e.target.closest && e.target.closest("#fab-add"))) return;
+  crmAddMenuFermer();
+}
+function crmAddMenuFermer() {
+  const menu = document.getElementById("kd-add-menu");
+  if (menu) menu.remove();
+  document.removeEventListener("click", _crmAddMenuDehors, true);
+  const fab = document.getElementById("fab-add");
+  if (fab) fab.setAttribute("aria-expanded", "false");
+}
+async function crmAddChoix(k) {
+  crmAddMenuFermer();
   const userId = (typeof currentUser !== "undefined" && currentUser) ? currentUser.id : window._crmUser;
   if (!userId) return;
   window._crmUser = userId;
-  showModal(`<div class="crm-form"><h2>Ajouter</h2>
-    <p class="crm-muted">Chargement…</p></div>`);
   try { await crmLoad(userId); } catch (_) {}
-  showModal(`
-    <div class="crm-form">
-      <h2>Ajouter</h2>
-      <div class="crm-apres-choix">
-        <button class="btn btn-primary" onclick="closeModal();crmEchangeForm()">
-          ＋ Échange <span class="crm-opt">— un appel, un mail, un RDV, une visite, une candidature</span>
-        </button>
-        <button class="btn btn-secondary" onclick="closeModal();crmActionForm()">
-          ＋ Action à faire <span class="crm-opt">— quelque chose à ne pas oublier</span>
-        </button>
-      </div>
-      <div class="modal-actions">
-        <button class="btn btn-secondary" onclick="closeModal()">Fermer</button>
-      </div>
-    </div>`);
+  if (k === "cand") crmEchangeForm(null, null, { canal: "candidature" });
+  else if (k === "echange") crmEchangeForm();
+  else crmActionForm();
 }
 
 // S'assure que les données CRM sont chargées avant d'ouvrir un formulaire
@@ -2284,13 +2262,13 @@ async function crmVoirDossier(nomEntreprise) {
    Statut d'une candidature : appointments.cand_status (voir campagne.js).
    ================================================================ */
 
-const CRM_RELANCE_JOURS = 10;
 window._simpleEcran     = null;      // aujourdhui | candidatures | entreprises | reglages
 window._candFiltre      = "all";
 window._candQuery       = "";
 window._candLimite      = 200;
 window._entQuery        = "";
 window._entFiltre       = "vivant";  // vivant | all
+window._homeTab         = "todo";    // todo | cours | fait (Aujourd'hui)
 
 const CRM_PLATEFORME = {
   "gmail-campagne": "✉️ Campagne", france_travail: "🌐 France Travail", indeed: "🌐 Indeed",
@@ -2325,7 +2303,7 @@ async function _simpleOuvrir(userId, ecran, titre, sousTitre, boutons) {
   const main = document.getElementById("main-content");
   main.innerHTML = `
     <div class="page-header">
-      <div><h1>${titre}</h1><p>${sousTitre}</p></div>
+      <div><h1>${titre}</h1>${sousTitre ? `<p>${sousTitre}</p>` : ""}</div>
       <div class="crm-head-actions">${boutons || ""}</div>
     </div>
     <div id="simple-root"><div class="loading"><div class="spinner"></div><p>Chargement…</p></div></div>`;
@@ -2341,10 +2319,6 @@ async function _simpleOuvrir(userId, ecran, titre, sousTitre, boutons) {
   }
 }
 
-const SIMPLE_BOUTONS = `
-  <button class="btn btn-primary" onclick="crmEchangeForm(null, null, {canal:'candidature'})">＋ Candidature</button>
-  <button class="btn btn-secondary" onclick="crmEchangeForm()">＋ Échange</button>
-  <button class="btn btn-secondary" onclick="crmActionForm()">＋ Action</button>`;
 
 // Candidatures modifiables (appointments) — l'historique « applications »
 // importé d'Excel a été recopié dans appointments, on ne le compte pas deux fois.
@@ -2353,10 +2327,6 @@ function _simpleCandidatures() {
   return S ? S.items.filter(i => i.src === "appt" && i.canal === "candidature") : [];
 }
 
-function _simpleEstRelance(it) {
-  return it.src === "task" && it.bucket === "todo"
-      && ((it.raw && it.raw.task_type === "relance") || /^relancer/i.test(it.titre || ""));
-}
 
 function _simpleVille(it) {
   const S = window._crm;
@@ -2369,10 +2339,78 @@ function _simpleVille(it) {
 // ── 🏠 Aujourd'hui ────────────────────────────────────────────
 async function renderAujourdhui(userId) {
   const jour = new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
-  if (await _simpleOuvrir(userId, "aujourdhui", "Aujourd'hui — " + jour,
-      "Ce que j'ai fait · ce que je fais · ce que je dois faire", SIMPLE_BOUTONS)) {
+  if (await _simpleOuvrir(userId, "aujourdhui", "Aujourd'hui — " + jour, "", "")) {
     _simpleRenderAujourdhui();
   }
+}
+
+// Libellés courts réservés à l'accueil ; les objets et notes restent intacts.
+function _simpleTitreAccueil(it) {
+  return _crmTitreCourt(String(it.titre || "").replace(/\s*\(à faire\)\s*$/i, ""), it.company);
+}
+
+// Même identité et mêmes champs empilés sur l'accueil, les listes et les fiches.
+function _crmIdentite(companyId, nom, taille = 26, icone = null) {
+  return `<span class="kd-identity">${icone === null ? _crmLogo(companyId, nom, taille) : `<span class="kd-type-icon" aria-hidden="true">${icone}</span>`}<strong>${_crmEsc(nom || "Sans entreprise")}</strong></span>`;
+}
+function _crmChamps(valeurs) {
+  return valeurs.filter(v => v !== null && v !== undefined && v !== "").map(v => `<span class="kd-field">${_crmEsc(v)}</span>`).join("");
+}
+function _crmObjetAccueil(it) {
+  const titre = _simpleTitreAccueil(it);
+  const type = it.src === "task" ? "" : (CRM_CANAL[it.canal] || CRM_CANAL.autre).label;
+  const objet = titre.replace(/^candidature(?: spontan[ée]e)?\s*[—·-]?\s*/i, "");
+  return _crmChamps([type, objet && _crmNorm(objet) !== _crmNorm(type) ? objet : ""]);
+}
+
+// ── Ligne commune (1.32) : Aujourd'hui, Candidatures et Entreprises ──
+// Mêmes colonnes partout ; seule la ligne choisie change (dossier, action ou candidature).
+const SIMPLE_COLONNES = ["Entreprise", "Commune", "Poste", "Candidature", "Dernier échange", "Prochaine action", "Échéance"];
+
+function _simplePoste(cand, nom) {
+  if (!cand) return "—";
+  const titre = _crmTitreCourt(String(cand.titre || "").replace(/\s*\(à faire\)\s*$/i, ""), nom);
+  const poste = titre.replace(/^candidature(?: spontan[ée]e)?\s*[—·:-]?\s*/i, "").trim();
+  return poste && _crmNorm(poste) !== "candidature" ? poste : (/spontan/i.test(titre) ? "Spontanée" : "—");
+}
+
+// o = { d, it?, cand?, prochaine?, dernier?, ouvrir?, coche? }
+function _simpleLigne(o) {
+  const d = o.d || {};
+  const it = o.it || null;
+  const nom = d.key && d.key !== CRM_SANS_DOSSIER ? d.nom : (it && it.company) || d.nom || "";
+  const companyId = d.companyId || (it && it.companyId) || null;
+  const ville = d.city || (it ? _simpleVille(it) : "");
+  const cand = o.cand !== undefined ? o.cand : d.candidature || null;
+  const statut = o.cand !== undefined ? (cand && cand.candStatut) : d.candStatut;
+  const dernier = o.dernier !== undefined ? o.dernier : d.dernier || null;
+  const proch = o.prochaine !== undefined ? o.prochaine : d.prochaine || null;
+  const retard = proch && proch.date && _crmJoursDepuis(proch.date) < 0;
+  const canal = dernier ? (CRM_CANAL[dernier.canal] || CRM_CANAL.autre) : null;
+  const ouvrir = o.ouvrir || (d.key ? `crmOpenDossier('${_crmEsc(d.key)}')` : "");
+  const coche = o.coche === undefined ? "" : `<td class="kd-cell-check">${o.coche}</td>`;
+  // Cellule vide marquée : masquée sur mobile pour ne pas empiler des « — ».
+  const td = (champ, html, cls = "") => `<td data-field="${champ}" class="${cls}${html === "—" ? " kd-vide" : ""}">${html}</td>`;
+  return `<tr onclick="${ouvrir}">${coche}
+      <td><button class="kd-open kd-table-open" onclick="event.stopPropagation();${ouvrir}">${_crmIdentite(companyId, nom)}</button></td>
+      ${td("Commune", _crmEsc(ville) || "—")}
+      ${td("Poste", _crmEsc(_simplePoste(cand, nom)))}
+      ${td("Candidature", (cand && _simplePill(statut)) || "—")}
+      ${td("Dernier échange", dernier && dernier.date ? `<span title="${_crmEsc(canal.label)}" aria-label="${_crmEsc(canal.label)}">${canal.emoji}</span> ${_crmJourCourt(dernier.date)}` : "—", "kd-nowrap kd-date-cell")}
+      ${td("Prochaine action", proch ? _crmEsc(_simpleTitreAccueil(proch) || "—") : "—")}
+      ${td("Échéance", proch ? (proch.date ? _crmJour(proch.date) : "Sans date") : "—", `kd-nowrap kd-date-cell${retard ? " kd-rouge" : ""}`)}
+    </tr>`;
+}
+
+function _simpleTable(lignes, avecCoche) {
+  return `<table class="kd-table kd-table-commune">
+      <thead><tr>${avecCoche ? `<th scope="col" class="kd-cell-check"><span class="sr-only">Fait</span></th>` : ""}${SIMPLE_COLONNES.map(h => `<th scope="col">${h}</th>`).join("")}</tr></thead>
+      <tbody>${lignes}</tbody></table>`;
+}
+
+function _simpleDossierDe(it) {
+  const S = window._crm;
+  return (S && S.dossierByKey.get(it.dossier)) || { key: null, nom: it.company || "", companyId: it.companyId, city: "" };
 }
 
 function _simpleRenderAujourdhui() {
@@ -2389,11 +2427,12 @@ function _simpleRenderAujourdhui() {
     && ["reponse", "entretien", "embauche", "refus"].includes(c.candStatut));
   const entretiens = S.items.filter(i => i.src === "appt" && i.canal === "entretien"
     && i.statut === "scheduled" && i.date && _crmJoursDepuis(i.date) >= 0);
-  const relances = S.items.filter(i => _simpleEstRelance(i) && i.date && _crmJoursDepuis(i.date) <= 7);
-  const enRetard = relances.filter(i => _crmJoursDepuis(i.date) < 0).length;
 
   const todo = S.items.filter(i => i.bucket === "todo")
     .sort((a, b) => (a.date ? a.date.getTime() : 9e15) - (b.date ? b.date.getTime() : 9e15));
+  const retard = todo.filter(i => i.date && _crmJoursDepuis(i.date) < 0);
+  const aVenir = todo.filter(i => !i.date || _crmJoursDepuis(i.date) >= 0);
+  const semaine = todo.filter(i => i.date && _crmJoursDepuis(i.date) <= 7);
   const enCours = S.dossiers.filter(d => _crmDossierReel(d) && d.vivant)
     .sort((a, b) => {
       const da = a.prochaine ? a.prochaine.date.getTime() : (a.dernier && a.dernier.date ? -a.dernier.date.getTime() : 9e15);
@@ -2404,69 +2443,65 @@ function _simpleRenderAujourdhui() {
       && i.date.getTime() >= now.getTime() - 7 * 86400000 && i.date <= now)
     .sort((a, b) => b.date - a.date);
 
-  const MAX = 10;
+  const MAX = 25;
   const kpi = (n, lab, sous, cible) => `
     <button class="kd-kpi" onclick="${cible}">
       <b>${n}</b><span>${lab}</span>${sous ? `<small>${sous}</small>` : ""}</button>`;
 
-  const ligneTodo = it => {
-    const j = it.date ? _crmJoursDepuis(it.date) : null;
-    const retard = j !== null && j < 0;
-    const ouvrir = it.src === "task" ? `crmActionForm(null,'${_crmEsc(it.id)}')` : `crmEchangeForm(null,'${_crmEsc(it.id)}')`;
-    return `<div class="kd-item">
-      ${it.src === "task" ? `<button class="kd-check" title="C'est fait" onclick="crmFait('${_crmEsc(it.id)}')">✓</button>` : `<span class="kd-check vide">${(CRM_CANAL[it.canal] || CRM_CANAL.autre).emoji}</span>`}
-      <div class="kd-item-txt" onclick="${ouvrir}">
-        <div>${_crmEsc(_crmTitreCourt ? _crmTitreCourt(it.titre, it.company) : it.titre)}${it.company ? ` — <strong>${_crmEsc(it.company)}</strong>` : ""}
-          ${retard ? `<span class="kd-tag kd-late">en retard ${-j} j</span>` : ""}</div>
-        <small>${_crmEsc([_simpleVille(it), it.date ? _crmJourCourt(it.date) + " · " + _crmIlYA(it.date) : "sans date"].filter(Boolean).join(" · "))}</small>
-      </div></div>`;
+  const ouvrirItem = it => it.legacy ? `crmOpenDossier('${_crmEsc(it.dossier)}')` : it.src === "task" ? `crmActionForm(null,'${_crmEsc(it.id)}')` : `crmEchangeForm(null,'${_crmEsc(it.id)}')`;
+  // À faire : une ligne par action, au même format que les autres pages ; l'action est la « prochaine action ».
+  const ligneTodo = it => _simpleLigne({
+    d: _simpleDossierDe(it), it, prochaine: it, ouvrir: ouvrirItem(it),
+    coche: it.src === "task"
+      ? `<button class="kd-check" title="C'est fait" aria-label="Marquer fait : ${_crmEsc(it.company)} · ${_crmEsc(_simpleTitreAccueil(it))}" onclick="event.stopPropagation();crmFait('${_crmEsc(it.id)}')">✓</button>`
+      : `<span class="kd-check vide" aria-hidden="true">${(CRM_CANAL[it.canal] || CRM_CANAL.autre).emoji}</span>`,
+  });
+  // Fait : l'échange réalisé occupe la colonne « Dernier échange ».
+  const ligneFait = it => {
+    const d = _simpleDossierDe(it);
+    const ouvrir = d.key && d.key !== CRM_SANS_DOSSIER ? `crmOpenDossier('${_crmEsc(d.key)}')` : it.src === "task" ? `crmActionForm(null,'${_crmEsc(it.id)}')` : it.src === "appt" ? `crmEchangeForm(null,'${_crmEsc(it.id)}')` : `window._crmTab='done';navigate('suivi')`;
+    return _simpleLigne({ d, it, dernier: it, ouvrir });
   };
-  const ligneDossier = d => `<div class="kd-item" onclick="crmOpenDossier('${_crmEsc(d.key)}')">
-      ${_crmLogo(d.companyId, d.nom, 26)}
-      <div class="kd-item-txt">
-        <div><strong>${_crmEsc(d.nom)}</strong> ${_simplePill(d.candStatut)}</div>
-        <small>${_crmEsc([d.city, d.prochaine ? "➡️ " + d.prochaine.titre + " " + _crmIlYA(d.prochaine.date)
-          : (d.dernier ? "dernier échange " + _crmIlYA(d.dernier.date) : "")].filter(Boolean).join(" · "))}</small>
-      </div></div>`;
-  const ligneFait = it => `<div class="kd-item" onclick="${it.dossier && it.dossier !== CRM_SANS_DOSSIER ? `crmOpenDossier('${_crmEsc(it.dossier)}')` : ""}">
-      <span class="kd-check vide">${(CRM_CANAL[it.canal] || CRM_CANAL.autre).emoji}</span>
-      <div class="kd-item-txt">
-        <div>${_crmEsc(it.titre)}${it.company ? ` — <strong>${_crmEsc(it.company)}</strong>` : ""}</div>
-        <small>${_crmEsc(_crmJourCourt(it.date) + (it.resume ? " · " + _crmResume(it.resume, 70) : ""))}</small>
-      </div></div>`;
-  const plus = (n, txt, cible) => n > MAX ? `<button class="kd-plus" onclick="${cible}">${txt.replace("{n}", n - MAX)}</button>` : "";
+  const plus = (n, txt, cible) => n > MAX ? `<button class="kd-plus kd-plus-table" onclick="${cible}">${txt.replace("{n}", n - MAX)}</button>` : "";
+  const vide = txt => `<p class="crm-muted kd-table-vide">${txt}</p>`;
+
+  const onglet = ["todo", "cours", "fait"].includes(window._homeTab) ? window._homeTab : "todo";
+  let corps = "";
+  if (onglet === "todo") {
+    corps = (retard.length ? `<details class="kd-overdue"><summary>En retard · ${retard.length}</summary>${_simpleTable(retard.slice(0, MAX).map(ligneTodo).join(""), true)}${plus(retard.length, "Voir les {n} autres", "window._crmTab='todo';navigate('suivi')")}</details>` : "")
+      + (aVenir.length ? _simpleTable(aVenir.slice(0, MAX).map(ligneTodo).join(""), true) : vide("Aucune action à venir."))
+      + plus(aVenir.length, "Voir les {n} autres", "window._crmTab='todo';navigate('suivi')");
+  } else if (onglet === "cours") {
+    corps = (enCours.length ? _simpleTable(enCours.slice(0, MAX).map(d => _simpleLigne({ d })).join("")) : vide("Aucun dossier en cours."))
+      + plus(enCours.length, "Voir les {n} autres", "navigate('entreprises')");
+  } else {
+    corps = (fait.length ? _simpleTable(fait.slice(0, MAX).map(ligneFait).join("")) : vide("Rien d'enregistré cette semaine."))
+      + plus(fait.length, "Voir les {n} autres", "window._crmTab='done';navigate('suivi')");
+  }
+  const pill = (k, lab, n) => `<button class="crm-pill ${onglet === k ? "on" : ""}" aria-pressed="${onglet === k}" onclick="homeSetOnglet('${k}')">${lab} (${n})</button>`;
+  const retardSemaine = semaine.filter(i => _crmJoursDepuis(i.date) < 0).length;
 
   root.innerHTML = `
-    <div class="kd-kpis">
+    <div class="kd-kpis kd-home-kpis">
       ${kpi(env30.length, "candidatures envoyées (30 j)", cands.length + " au total" + (campagne ? " · " + campagne + " par la campagne" : ""), "navigate('candidatures')")}
       ${kpi(repondues.length, "réponses reçues", "candidatures des 90 derniers jours", "window._candFiltre='reponse';navigate('candidatures')")}
       ${kpi(entretiens.length, "entretiens prévus", entretiens[0] ? "prochain : " + _crmJourCourt(entretiens.sort((a, b) => a.date - b.date)[0].date) : "", "navigate('candidatures')")}
-      ${kpi(relances.length, "relances à faire (7 j)", enRetard ? `<span class="kd-rouge">${enRetard} en retard</span>` : "", "document.getElementById('kd-col-todo').scrollIntoView({behavior:'smooth'})")}
+      ${kpi(semaine.length, "actions à faire (7 j)", retardSemaine ? `<span class="kd-rouge">${retardSemaine} en retard</span>` : "", "homeSetOnglet('todo')")}
     </div>
-    <div class="kd-cols">
-      <section class="kd-col" id="kd-col-todo">
-        <h3>📌 À faire <span class="kd-n">${todo.length}</span></h3>
-        ${todo.length ? todo.slice(0, MAX).map(ligneTodo).join("") : `<p class="crm-muted">Rien à faire : bravo.</p>`}
-        ${plus(todo.length, "Voir les {n} autres", "window._crmTab='todo';navigate('suivi')")}
-      </section>
-      <section class="kd-col">
-        <h3>🔄 En cours <span class="kd-n">${enCours.length}</span></h3><button class="btn btn-ghost btn-sm" onclick="navigate('entreprises')">🔎 Rechercher une entreprise, même ancienne</button>
-        ${enCours.length ? enCours.slice(0, MAX).map(ligneDossier).join("") : `<p class="crm-muted">Aucun dossier en cours.</p>`}
-        ${plus(enCours.length, "Voir les {n} autres", "navigate('entreprises')")}
-      </section>
-      <section class="kd-col">
-        <h3>✅ Fait — 7 derniers jours <span class="kd-n">${fait.length}</span></h3>
-        ${fait.length ? fait.slice(0, MAX).map(ligneFait).join("") : `<p class="crm-muted">Rien d'enregistré cette semaine.</p>`}
-        ${plus(fait.length, "Voir les {n} autres", "window._crmTab='done';navigate('suivi')")}
-      </section>
+    <div class="crm-filtres" id="kd-home-onglets">
+      ${pill("todo", "📌 À faire", todo.length)}
+      ${pill("cours", "🔄 En cours", enCours.length)}
+      ${pill("fait", "✅ Fait · 7 jours", fait.length)}
     </div>
-    <p class="kd-bas"><a href="#suivi" onclick="event.preventDefault();navigate('suivi')">Liste détaillée (tous les échanges, filtres, actions en masse) →</a></p>`;
+    <div class="kd-table-wrap kd-home-table">${corps}</div>
+    <p class="kd-bas"><a href="#suivi" onclick="event.preventDefault();navigate('suivi')">Liste détaillée →</a></p>`;
 }
+
+function homeSetOnglet(k) { window._homeTab = k; _simpleRenderAujourdhui(); }
 
 // ── 📨 Candidatures ───────────────────────────────────────────
 async function renderCandidatures(userId) {
-  if (await _simpleOuvrir(userId, "candidatures", "📨 Candidatures",
-      "Toutes mes candidatures et où elles en sont", SIMPLE_BOUTONS)) {
+  if (await _simpleOuvrir(userId, "candidatures", "📨 Candidatures", "", "")) {
     _simpleRenderCandidatures();
   }
 }
@@ -2492,29 +2527,10 @@ function _simpleRenderCandidatures() {
   const liste = toutes.filter(c => (window._candFiltre === "all" || c.candStatut === window._candFiltre)
     && (!q || _crmNorm([c.company, c.titre, _simpleVille(c), c.raw && c.raw.platform].join(" ")).includes(q)));
 
-  const ligne = c => {
-    const d = S.dossierByKey.get(c.dossier);
-    const relance = d ? d.items.filter(_simpleEstRelance).sort((a, b) => a.date - b.date)[0] : null;
-    const jr = relance && relance.date ? _crmJoursDepuis(relance.date) : null;
-    const titre = _crmTitreCourt ? _crmTitreCourt(c.titre || "", c.company) : (c.titre || "");
-    const poste = titre.replace(/^candidature spontan[ée]e\s*[—·-]?\s*/i, "") || (/spontan/i.test(titre) ? "Spontanée" : "—");
-    const plat = c.raw && c.raw.platform;
-    return `<tr onclick="crmOpenDossier('${_crmEsc(c.dossier)}')">
-      <td><strong>${_crmEsc(c.company || "(sans entreprise)")}</strong></td>
-      <td>${_crmEsc(_simpleVille(c))}</td>
-      <td>${_crmEsc(poste || "Spontanée")}</td>
-      <td class="kd-nowrap">${_crmJourCourt(c.date)}</td>
-      <td class="kd-nowrap">${_crmEsc(CRM_PLATEFORME[plat] || (plat ? plat : "—"))}</td>
-      <td>${_simplePill(c.candStatut)}</td>
-      <td>${d && d.prochaine ? _crmEsc(_crmTitreCourt ? _crmTitreCourt(d.prochaine.titre, d.nom) : d.prochaine.titre) : "—"}</td>
-      <td class="kd-nowrap ${jr !== null && jr < 0 ? "kd-rouge" : ""}">${relance ? _crmJourCourt(relance.date) : "—"}</td>
-    </tr>`;
-  };
-
   root.innerHTML = `
     <div class="kd-barre">
       <input id="kd-cand-q" class="crm-search" type="search" autocomplete="off"
-             placeholder="🔎 Entreprise, commune, poste…" value="${_crmEsc(window._candQuery)}"
+             aria-label="Rechercher une candidature" placeholder="🔎 Entreprise, commune, poste…" value="${_crmEsc(window._candQuery)}"
              oninput="candSetQuery(this.value)">
     </div>
     <div class="crm-filtres">
@@ -2522,18 +2538,14 @@ function _simpleRenderCandidatures() {
       ${Object.keys(ST).map(k => `<button class="crm-pill ${window._candFiltre === k ? "on" : ""}"
           onclick="candSetFiltre('${k}')">${ST[k].emoji} ${ST[k].label} (${compte[k] || 0})</button>`).join("")}
     </div>
-    ${liste.length ? `<div class="kd-table-wrap"><table class="kd-table">
-      <thead><tr><th>Entreprise</th><th>Commune</th><th>Poste</th><th>Envoyée le</th><th>Canal</th>
-        <th>Statut</th><th>Prochaine action</th><th>Relance</th></tr></thead>
-      <tbody>${liste.slice(0, window._candLimite).map(ligne).join("")}</tbody></table></div>
+    ${liste.length ? `<div class="kd-table-wrap">${_simpleTable(liste.slice(0, window._candLimite).map(c => _simpleLigne({ d: _simpleDossierDe(c), it: c, cand: c })).join(""))}</div>
       ${liste.length > window._candLimite ? `<button class="kd-plus" onclick="candPlus()">Afficher plus (${liste.length - window._candLimite} restantes)</button>` : ""}`
     : `<div class="card"><p class="crm-muted">Aucune candidature ne correspond.</p></div>`}`;
 }
 
 // ── 🏢 Entreprises ────────────────────────────────────────────
 async function renderEntreprises(userId) {
-  if (await _simpleOuvrir(userId, "entreprises", "🏢 Entreprises",
-      "Un clic ouvre la fiche : contacts, historique complet, prochaine action", SIMPLE_BOUTONS)) {
+  if (await _simpleOuvrir(userId, "entreprises", "🏢 Entreprises", "", "")) {
     _simpleRenderEntreprises();
   }
 }
@@ -2564,21 +2576,11 @@ function _simpleRenderEntreprises() {
              aria-label="Rechercher dans toutes les entreprises" placeholder="🔎 Toutes les entreprises : nom, commune, historique…" value="${_crmEsc(window._entQuery)}"
              oninput="entSetQuery(this.value)">
     </div>
-    <p class="crm-muted">La recherche porte sur toutes les entreprises, même les dossiers anciens.</p>
     <div class="crm-filtres">
       <button class="crm-pill ${window._entFiltre === "vivant" ? "on" : ""}" onclick="entSetFiltre('vivant')">🔄 En cours (${nbVivants})</button>
       <button class="crm-pill ${window._entFiltre === "all" ? "on" : ""}" onclick="entSetFiltre('all')">Toutes (${reels.length})</button>
     </div>
-    ${liste.length ? `<div class="kd-table-wrap"><table class="kd-table">
-      <thead><tr><th></th><th>Entreprise</th><th>Commune</th><th>Candidature</th><th>Dernier échange</th><th>Prochaine action</th></tr></thead>
-      <tbody>${liste.slice(0, 400).map(d => `<tr onclick="crmOpenDossier('${_crmEsc(d.key)}')">
-        <td>${_crmLogo(d.companyId, d.nom, 26)}</td>
-        <td><strong>${_crmEsc(d.nom)}</strong></td>
-        <td>${_crmEsc(d.city || "")}</td>
-        <td>${_simplePill(d.candStatut) || "—"}</td>
-        <td class="kd-nowrap">${d.dernier ? _crmJourCourt(d.dernier.date) : "—"}</td>
-        <td>${d.prochaine ? _crmEsc(_crmTitreCourt ? _crmTitreCourt(d.prochaine.titre, d.nom) : d.prochaine.titre) + " · " + _crmIlYA(d.prochaine.date) : "—"}</td>
-      </tr>`).join("")}</tbody></table></div>`
+    ${liste.length ? `<div class="kd-table-wrap">${_simpleTable(liste.slice(0, 400).map(d => _simpleLigne({ d })).join(""))}</div>`
     : `<div class="card"><p class="crm-muted">Aucune entreprise ne correspond.</p></div>`}`;
 }
 
@@ -2598,11 +2600,10 @@ function _simpleBlocStatut(d) {
     ["sans_suite", "📁 Sans suite"], ["embauche", "🎉 Embauché"],
   ].filter(([s]) => s !== d.candStatut);
   return `<div class="kd-fiche-statut">
-    <div>📨 Candidature du ${_crmJour(d.candidature.date)} : ${_simplePill(d.candStatut)}</div>
+    <div><span class="kd-field">Candidature</span><span class="kd-field">${_crmJour(d.candidature.date)}</span><span class="kd-field">${_simplePill(d.candStatut)}</span></div>
     <div class="kd-fiche-btns">
       ${boutons.map(([s, lab]) => `<button class="btn btn-ghost btn-sm" title="${ST[s] ? ST[s].label : s}"
           onclick="crmCandStatut('${k}','${s}')">${lab}</button>`).join("")}
-      <button class="btn btn-ghost btn-sm" onclick="crmRelancer('${k}', ${CRM_RELANCE_JOURS})">⏰ Relancer dans ${CRM_RELANCE_JOURS} j</button>
     </div>
   </div>`;
 }
@@ -2617,17 +2618,8 @@ async function crmCandStatut(dossierKey, statut) {
     const champs = { cand_status: statut };
     if (res) champs.result = res;
     await updateAppointment(_crmRawId(d.candidature.id), champs);
-    // Candidature terminée : les relances encore ouvertes sont annulées.
-    const clos = (typeof Campagne !== "undefined" ? Campagne.STATUTS_CLOS : ["refus", "sans_suite", "embauche"]);
-    let annulees = 0;
-    if (clos.includes(statut)) {
-      for (const it of d.items.filter(_simpleEstRelance)) {
-        await updateTask(_crmRawId(it.id), { status: "cancelled" });
-        annulees++;
-      }
-    }
     const m = _simpleStatuts()[statut];
-    showToast("Statut : " + (m ? m.label : statut) + (annulees ? " · " + annulees + " relance(s) annulée(s)" : ""));
+    showToast("Statut : " + (m ? m.label : statut));
     await crmRefresh();
     if (statut === "entretien") {
       // Proposer tout de suite de noter la date de l'entretien.
@@ -2645,20 +2637,20 @@ async function renderReglages(userId) {
   const email = (typeof currentUser !== "undefined" && currentUser && currentUser.email) || "";
   const main = document.getElementById("main-content");
   main.innerHTML = `
-    <div class="page-header"><div><h1>⚙️ Réglages</h1><p>Compte · campagne · sauvegarde</p></div></div>
+    <div class="page-header"><div><h1>⚙️ Réglages</h1></div></div>
     <div id="simple-root">
       <div class="card">
         <h3>Mon compte</h3>
-        <p>Connecté en tant que <strong>${_crmEsc(email)}</strong>.</p>
+        <p><strong>${_crmEsc(email)}</strong></p>
         <button class="btn btn-secondary" onclick="getSupabase().auth.signOut().then(() => location.reload())">Se déconnecter</button>
       </div>
 
       <div class="card">
         <h3>📥 Importer la campagne de candidatures</h3>
         <p class="crm-muted">Fichier <code>entreprises.csv</code> de la campagne (séparateur « ; »). Seules les lignes dont
-          <code>date_envoi</code> est remplie sont inscrites : candidature « envoyée » + relance à J+${CRM_RELANCE_JOURS}.
+          <code>date_envoi</code> est remplie sont inscrites : candidature « envoyée » (aucune tâche « Relancer »).
           Réimporter le même fichier ne crée aucun doublon.</p>
-        <input type="file" id="kd-csv" accept=".csv,text/csv">
+        <label for="kd-csv">Fichier CSV</label><input type="file" id="kd-csv" accept=".csv,text/csv">
         <label class="kd-essai"><input type="checkbox" id="kd-csv-essai" checked> Essai d'abord (n'écrit rien, montre ce qui serait fait)</label>
         <div><button class="btn btn-primary" id="kd-csv-go" onclick="reglagesImporterCSV()">Importer</button></div>
         <div id="kd-csv-bilan"></div>
@@ -2675,8 +2667,7 @@ async function renderReglages(userId) {
 
       <div class="card">
         <h3>Anciens écrans</h3>
-        <p class="crm-muted">Retirés du menu pour garder l'appli simple ; leurs données sont intactes.
-          La synchronisation Google Agenda est désactivée (<code>CONFIG.GOOGLE_SYNC_ACTIF</code>).</p>
+        <p class="crm-muted">La synchronisation Google Agenda est désactivée.</p>
         <div class="kd-fiche-btns">
           <a class="btn btn-ghost btn-sm" href="#scan" onclick="event.preventDefault();navigate('scan')">🔎 Offres</a>
           <a class="btn btn-ghost btn-sm" href="#calendar" onclick="event.preventDefault();navigate('calendar')">📅 Agenda</a>
@@ -2697,7 +2688,7 @@ async function reglagesImporterCSV() {
   try {
     const texte = await f.text();
     const db = Campagne.adaptateurSupabase(getSupabase(), window._crmUser);
-    const b = await Campagne.importerCSV(db, texte, { essai, relanceJours: CRM_RELANCE_JOURS });
+    const b = await Campagne.importerCSV(db, texte, { essai });
     const ico = { cree: "✅", deja: "↺", essai: "·", erreur: "❌" };
     const txt = { cree: "inscrite", deja: "déjà inscrite", essai: "serait inscrite", erreur: "" };
     out.innerHTML = `<p><strong>${b.lues} envoi(s) lu(s)</strong> : ${essai ? b.essai + " à inscrire" : b.cree + " inscrit(s)"},
