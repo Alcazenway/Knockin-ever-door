@@ -3570,7 +3570,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 }
 .kd-statut { display: inline-block; font-size: .74rem; font-weight: 600; padding: .1rem .5rem; border-radius: 9px; white-space: nowrap; }
 .kd-env { background: #DBEAFE; color: #1E40AF; }
-.kd-rep { background: #EDE9FE; color: #5B21B6; }
+.kd-rep { background: #DCFCE7; color: #166534; }   /* 1.37 : vert, comme la carte Réponses et « vraie réponse » du Bilan (1.37 : le violet reste aux actions réalisées, « Ignorée » passe en rose) */
 .kd-ent { background: #FEF3C7; color: #92400E; }
 .kd-ref { background: #FEE2E2; color: #991B1B; }
 .kd-sss { background: #F3F4F6; color: #6B7280; }
@@ -3733,6 +3733,22 @@ body:has(#modal-overlay.show) .kd-add-menu, body:has(#crm-panel.open) .kd-add-me
 .kd-carte-corps::-webkit-scrollbar-thumb { background: #D0D5DD; border-radius: 8px; }
 .kd-carte .kd-act-aucune { padding: 1rem .6rem; color: #667085; font-size: .9rem; }
 
+/* Barre de tri (1.38) : en-têtes cliquables alignés sur les lignes, ▲ croissant / ▼ décroissant. */
+.kd-tri { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .2rem 1rem;
+  margin: 0 .5rem; padding: .3rem .65rem; border-bottom: 1px solid #EAECF0; flex: none; }
+.kd-tri.kd-tri-lead { grid-template-columns: 2.25rem minmax(0, 1fr) auto; }
+.kd-tri-g, .kd-tri-d { display: flex; flex-wrap: wrap; align-items: center; gap: .1rem .2rem; min-width: 0; }
+.kd-tri-d { justify-content: flex-end; }
+.kd-tri-btn { display: inline-flex; align-items: center; gap: .3rem; min-height: 32px; padding: .2rem .45rem; border: 0; border-radius: 8px;
+  background: none; color: #667085; font: inherit; font-size: .74rem; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; cursor: pointer; white-space: nowrap; }
+.kd-tri-btn:hover { background: #F2F4F7; color: #344054; }
+.kd-tri-btn:focus-visible { outline: 2px solid var(--kd-accent, #2563EB); outline-offset: 1px; }
+.kd-tri-btn.on { color: #1D2939; background: #F2F4F7; }
+.kd-tri-fl { display: inline-flex; flex-direction: column; line-height: .55; font-size: .5rem; }
+.kd-tri-fl i { font-style: normal; color: #D0D5DD; }
+.kd-tri-fl i.on { color: var(--kd-accent, #2563EB); }
+.kd-tri-btn:hover .kd-tri-fl i:not(.on) { color: #98A2B3; }
+
 /* Lignes : nom en gras, détail discret, date et statut à droite. */
 .kd-li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .2rem 1rem; padding: .7rem .65rem;
   border-radius: 10px; cursor: pointer; font-size: .88rem; }
@@ -3798,6 +3814,12 @@ body:has(#modal-overlay.show) .kd-add-menu, body:has(#crm-panel.open) .kd-add-me
   .kd-carte-tete button { min-height: 48px; padding: .7rem .95rem; }
   .kd-carte-corps { padding: .25rem .35rem .4rem; }
   .kd-li { padding: .65rem .55rem; gap: .15rem .7rem; }
+  /* Mobile : en-têtes sur une seule ligne qui défile horizontalement. */
+  .kd-tri, .kd-tri.kd-tri-lead { display: flex; gap: .2rem; margin: 0 .35rem; padding: .25rem .2rem; overflow-x: auto; scrollbar-width: none; }
+  .kd-tri::-webkit-scrollbar { display: none; }
+  .kd-tri-vide { display: none; }
+  .kd-tri-g, .kd-tri-d { flex: none; flex-wrap: nowrap; }
+  .kd-tri-btn { min-height: 36px; padding: .2rem .35rem; }
   .kd-li-lead { min-width: 2rem; }
   .kd-lot-corps { margin-left: 1.4rem; }
   /* Choisir date : feuille en bas de l'écran, à portée de pouce */
@@ -3815,3 +3837,86 @@ body:has(#modal-overlay.show) .kd-add-menu, body:has(#crm-panel.open) .kd-add-me
   .kd-carte.ouverte { flex: none; }
   .kd-carte-corps { max-height: 60vh; }
 }
+
+/* ── 1.36.0 : Candidatures, Entreprises et Bilan au format du tableau de bord ── */
+.kd-tdb.kd-tdb-une { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.kd-carte-liste { --kd-accent: #2563EB; --kd-teinte: #EFF4FF; flex: 1 1 0; }
+.kd-liste-tete { display: grid; gap: .75rem; }
+.kd-liste-q { width: 100%; max-width: 560px; min-height: 44px; margin: 0; }
+.kd-issue { display: inline-flex; align-items: center; gap: .35rem; color: #344054; white-space: nowrap; }
+.kd-issue::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: var(--kd-issue); flex: none; }
+.kd-pill-issue.on { background: var(--kd-issue); border-color: var(--kd-issue); color: #fff; }
+.kd-mini-bilan { color: var(--primary); font-weight: 600; }
+
+/* Bilan : une seule zone qui défile, tuiles, barre de répartition, grille des issues, efforts face aux résultats. */
+.kd-bl { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 1.25rem;
+  padding: .1rem .25rem 1rem 0; scrollbar-width: thin; scrollbar-color: #D0D5DD transparent; }
+.kd-bl > * { flex: none; }
+.kd-bl-tuiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; }
+.kd-bl-tuile { display: grid; gap: .15rem; align-content: start; padding: 1rem 1.15rem; background: #fff; border: 1px solid #E7EAF0; border-radius: 16px;
+  box-shadow: 0 1px 2px rgba(16,24,40,.04); border-left: 6px solid var(--kd-issue, #CBD5E1); }
+.kd-bl-tuile b { font-size: 1.9rem; line-height: 1.1; color: var(--text); }
+.kd-bl-tuile span { color: #344054; font-size: .9rem; font-weight: 600; }
+.kd-bl-tuile small { color: #667085; font-size: .78rem; }
+.kd-bl-barre { display: flex; height: 34px; border-radius: 12px; overflow: hidden; flex: none; }
+.kd-bl-barre > div { background: var(--kd-issue); color: #fff; font-size: .8rem; font-weight: 700; display: flex; align-items: center; justify-content: center; min-width: 4px; }
+.kd-bl-groupe h2 { margin: 0 0 .6rem; font-size: .8rem; font-weight: 650; color: #667085; text-transform: uppercase; letter-spacing: .04em; }
+.kd-bl-cases { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: .8rem; }
+.kd-bl-case { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: .1rem .55rem; padding: .85rem 1rem; text-align: left;
+  background: #fff; border: 1px solid #E7EAF0; border-left: 6px solid var(--kd-issue); border-radius: 14px; font: inherit; color: var(--text); cursor: pointer; }
+.kd-bl-case:hover:not(:disabled) { box-shadow: 0 4px 12px -4px rgba(16,24,40,.15); }
+.kd-bl-case:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+.kd-bl-case:disabled { cursor: default; opacity: .7; }
+.kd-bl-case-n { font-size: 1.6rem; font-weight: 700; color: var(--kd-issue); }
+.kd-bl-case-t { font-weight: 650; }
+.kd-bl-case-d { grid-column: 1 / -1; color: #667085; font-size: .8rem; line-height: 1.35; }
+.kd-bl-face { display: grid; grid-template-columns: 3fr 2fr; gap: 1.25rem; }
+.kd-bl-face .kd-carte { padding: 1rem 1.15rem; }
+.kd-bl-face h2 { margin: 0 0 .5rem; font-size: 1rem; }
+.kd-bl-efforts { --kd-accent: #7C3AED; }
+.kd-bl-resultats { --kd-accent: #16A34A; }
+.kd-bl-liste { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .1rem 1rem; }
+.kd-bl-liste li { display: flex; align-items: baseline; gap: .55rem; padding: .45rem 0; border-bottom: 1px solid #F0F2F5; font-size: .88rem; color: #344054; }
+.kd-bl-liste b { min-width: 2.4rem; font-size: 1.15rem; color: var(--kd-accent); text-align: right; white-space: nowrap; }
+.kd-bl-resultats .kd-bl-liste { grid-template-columns: 1fr; }
+.kd-bl-ratio { margin: .9rem 0 0; padding: .8rem 1rem; border-radius: 12px; background: #FEF3F2; color: #B42318; font-size: 1.05rem; font-weight: 700; text-align: center; }
+@media (max-width: 1100px) { .kd-bl-tuiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } .kd-bl-face { grid-template-columns: 1fr; } }
+@media (max-width: 768px) {
+  #main-content:has(.kd-tdb-une) .kd-liste-tete { margin: 0 -1rem .75rem; }
+  .kd-liste-q { width: calc(100% - 2rem); margin: 0 1rem; max-width: none; }
+  .kd-bl { gap: .9rem; padding-right: 0; }
+  .kd-bl-tuiles { gap: .6rem; }
+  .kd-bl-tuile { padding: .75rem .85rem; border-radius: 14px; }
+  .kd-bl-tuile b { font-size: 1.5rem; }
+  .kd-bl-tuile span { font-size: .8rem; }
+  .kd-bl-cases { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; }
+  .kd-bl-case { padding: .7rem .75rem; }
+  .kd-bl-case-n { font-size: 1.3rem; }
+  .kd-bl-case-d { display: none; }
+  .kd-bl-liste { grid-template-columns: 1fr; }
+}
+@media (max-height: 560px) { .kd-bl { flex: none; overflow: visible; } }
+
+/* ── 1.37.0 : flèche retour et fil d'Ariane (vues non racines) ── */
+.kd-ariane { display: flex; align-items: center; gap: .35rem; flex: none; min-width: 0; margin: 0 0 .35rem; font-size: .84rem; color: var(--text-muted); }
+.kd-ariane a { color: var(--text-muted); text-decoration: none; padding: .2rem .15rem; border-radius: .3rem; white-space: nowrap; }
+.kd-ariane a:hover, .kd-ariane a:focus-visible { color: var(--primary); text-decoration: underline; }
+.kd-ariane [aria-current] { color: #334155; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.kd-ariane-sep { color: #CBD5E1; }
+.kd-retour { flex: none; width: 2rem; height: 2rem; margin-right: .2rem; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid transparent; border-radius: 50%; background: transparent; color: #475569; font-size: 1.1rem; line-height: 1; cursor: pointer; }
+.kd-retour:hover, .kd-retour:focus-visible { background: #fff; border-color: var(--border); color: var(--primary); }
+@media (max-width: 768px) {
+  /* La flèche se place sur la ligne du menu ☰ ; le titre passe juste dessous. */
+  .kd-ariane { min-height: 2.6rem; padding: 0 3rem 0 3.1rem; margin-bottom: .1rem; }
+  .kd-retour { width: 2.5rem; height: 2.5rem; }
+  #main-content:has(.kd-tdb) > .kd-ariane + .page-header > div:first-child { min-height: 0; padding: 0; }
+}
+
+/* ── 1.37.0 : Bilan — historique Excel signalé, définition d'une démarche ── */
+.kd-bl-case-h { grid-column: 1 / -1; color: #BE185D; font-size: .78rem; font-weight: 600; cursor: help; }
+.kd-bl-info { position: relative; margin-left: .35rem; width: 1.5rem; height: 1.5rem; border-radius: 50%; border: 1px solid currentColor; background: transparent;
+  color: inherit; font-size: .8rem; font-weight: 700; line-height: 1; cursor: pointer; vertical-align: middle; opacity: .75; }
+.kd-bl-info:hover, .kd-bl-info:focus-visible, .kd-bl-info[aria-expanded="true"] { opacity: 1; }
+.kd-bl-def { margin: .5rem 0 0; color: #475467; font-size: .82rem; line-height: 1.45; }
+@media (max-width: 768px) { .kd-bl-info { width: 1.9rem; height: 1.9rem; } }

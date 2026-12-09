@@ -13,11 +13,10 @@ function fabAdd() {
 
 // ── Navigation ────────────────────────────────────────────────
 
+// 1.37 : une vue = une adresse (#page/sous-vue?filtres&fiche=…), voir navigation.js.
+// « page » peut porter sous-vue et filtres, ex. navigate("bilan/ignoree").
 function navigate(page) {
-  currentPage = page;
-  history.pushState(null, null, `#${page}`);
-  renderPage(page);
-  updateNavActive(page);
+  return navAller("#" + String(page || "aujourdhui").replace(/^#/, ""));
 }
 
 // Mapping sous-pages → entrée sidebar.
@@ -25,7 +24,7 @@ function navigate(page) {
 // retirées en v1.20 : elles retombent sur « Mon suivi » via le défaut de renderPage.
 // v1.25 : menu à 4 entrées. Les anciens écrans restent joignables (Réglages → Anciens écrans).
 const NAV_PAGE_MAP = {
-  aujourdhui: "aujourdhui", candidatures: "candidatures", entreprises: "entreprises", reglages: "reglages",
+  aujourdhui: "aujourdhui", candidatures: "candidatures", entreprises: "entreprises", bilan: "bilan", reglages: "reglages",
   suivi: "aujourdhui", scan: "reglages", calendar: "reglages", settings: "reglages",
   import: "reglages", inbox: "reglages",
 };
@@ -42,16 +41,17 @@ function renderPage(page) {
   const pa = document.getElementById("page-actions");
   if (pa) pa.innerHTML = "";
   switch (page) {
-    case "candidatures": renderCandidatures(currentUser.id); break;
-    case "entreprises":  renderEntreprises(currentUser.id);  break;
-    case "reglages":     renderReglages(currentUser.id);     break;
+    case "candidatures": return renderCandidatures(currentUser.id);
+    case "entreprises":  return renderEntreprises(currentUser.id);
+    case "bilan":        return renderBilan(currentUser.id);
+    case "reglages":     return renderReglages(currentUser.id);
     // Anciens écrans, retirés du menu mais toujours joignables.
-    case "suivi":        renderSuivi(currentUser.id);        break;
-    case "scan":         renderOffres(currentUser.id);       break;
-    case "calendar":     renderCalendar(currentUser.id);     break;
-    case "settings":     renderSettings(currentUser.id);     break;
+    case "suivi":        return renderSuivi(currentUser.id);
+    case "scan":         return renderOffres(currentUser.id);
+    case "calendar":     return renderCalendar(currentUser.id);
+    case "settings":     return renderSettings(currentUser.id);
     // « aujourdhui » et tout lien inconnu retombent sur l'accueil.
-    default:             renderAujourdhui(currentUser.id);   break;
+    default:             return renderAujourdhui(currentUser.id);
   }
 }
 
@@ -73,8 +73,10 @@ function showApp(user) {
   // Ne naviguer que si l'app n'était pas déjà affichée (évite le re-rendu lors
   // d'un rafraîchissement de token Supabase qui réémet SIGNED_IN)
   if (!alreadyShown) {
-    const hash = location.hash.replace("#", "") || "aujourdhui";
-    navigate(hash);
+    const r = navRouteCourante();
+    const etat = history.state && typeof history.state === "object" ? history.state : {};
+    history.replaceState({ n: etat.n || 0, de: etat.de || "" }, "", navAdresse(r));
+    navAfficher(r, etat.defil || null);
   }
 
   // Synchro Google périodique en arrière-plan : toutes les 5 min tant que l'app est
@@ -433,14 +435,7 @@ document.getElementById("main-content")?.addEventListener("click", () => {
 
 // ── Historique (bouton Retour navigateur) ─────────────────────
 
-window.addEventListener("popstate", () => {
-  const page = location.hash.replace("#", "") || "aujourdhui";
-  if (currentUser) {
-    currentPage = page;
-    renderPage(page);
-    updateNavActive(page);
-  }
-});
+// Le bouton Retour (navigateur, geste Android) est géré dans navigation.js.
 
 // ── Démarrage de l'application ────────────────────────────────
 
