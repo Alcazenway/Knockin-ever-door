@@ -179,6 +179,13 @@ async function navAfficher(r, defil) {
 
 function _navOuvrirFiche(cle) {
   const S = window._crm;
+  // 1.44 : « cand:<id> » = fiche d'une candidature (historique de cette offre).
+  const cand = String(cle || "").startsWith("cand:") && S && S.itemById ? S.itemById.get("appt:" + cle.slice(5)) : null;
+  if (cand) {
+    window._navSilence = true;
+    try { crmOuvrirCandidature(cand.id); } finally { window._navSilence = false; }
+    return;
+  }
   if (!S || !S.dossierByKey || !S.dossierByKey.get(cle)) {   // dossier introuvable : on retire la fiche de l'adresse
     const r = { ...window._navRoute, fiche: "" }; window._navRoute = r;
     history.replaceState(_navEtat(), "", navAdresse(r));

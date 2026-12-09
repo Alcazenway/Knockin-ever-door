@@ -164,6 +164,8 @@ function _crmItem(o) {
     dossier: "", company: "", companyId: null, canal: "autre",
     titre: "", resume: "", resultat: null, statut: "", url: "", qui: "",
     legacy: false, raw: null,
+    // 1.44 : candidature (offre) à laquelle l'élément se rapporte ("appt:<id>"), sinon null = niveau entreprise.
+    candId: null,
   }, o);
 }
 
@@ -195,6 +197,7 @@ function _crmFromAppointment(a) {
     url: a.job_url || "",
     qui,
     candStatut: a.appt_type === "candidature" ? (a.cand_status || "envoyee") : null,
+    candId: a.appt_type === "candidature" ? "appt:" + a.id : (a.candidature_id ? "appt:" + a.candidature_id : null),
     raw: a,
   });
 }
@@ -216,6 +219,8 @@ function _crmFromTask(t) {
     titre: t.title || "Action",
     resume: _crmResume(t.notes || ""),
     statut: t.status || "todo",
+    // Lien existant tasks.appointment_id : retenu seulement s'il désigne une candidature (vérifié par _crmLierCandidatures).
+    candId: t.appointment_id ? "appt:" + t.appointment_id : null,
     raw: t,
   });
 }
@@ -368,6 +373,106 @@ function _crmTacheRelance(t) {
       && (t.task_type === "relance" || /^\s*relancer\b/i.test(t.title || ""));
 }
 
+// 1.44 — Un historique par offre : rattache chaque élément à SA candidature, sur preuve seulement.
+// - candidature (appt) : elle-même ; échange (appt) : appointments.candidature_id ; action (task) : tasks.appointment_id
+//   s'il désigne une candidature ;
+// - ancienne candidature (import) : appointments.legacy_application_id de la candidature = sa copie (jumelle) ;
+// - ancienne action : son application_id (→ jumelle), sinon le lien exact de l'annonce (job url) d'une seule candidature ;
+// - e-mail indexé : la seule candidature du dossier envoyée avant lui ; s'il y en a plusieurs, celle dont le poste
+//   figure dans l'objet du mail (une seule) ; sinon niveau entreprise.
+// Tout le reste (visite, recherche, appel général, élément antérieur à la candidature) reste au niveau entreprise.
+function _crmLierCandidatures(items) {
+  const cands = items.filter(i => i.src === "appt" && i.canal === "candidature");
+  const parId = new Map(cands.map(c => [c.id, c]));
+  const parAncienne = new Map(), parUrl = new Map(), parDossier = new Map();
+  cands.forEach(c => {
+    const r = c.raw || {};
+    if (r.legacy_application_id) parAncienne.set(r.legacy_application_id, c);
+    if (c.url) { if (!parUrl.has(c.url)) parUrl.set(c.url, []); parUrl.get(c.url).push(c); }
+    if (c.dossier && c.dossier !== CRM_SANS_DOSSIER) {
+      if (!parDossier.has(c.dossier)) parDossier.set(c.dossier, []);
+      parDossier.get(c.dossier).push(c);
+    }
+  });
+  const jour = d => (d ? _crmCleJour(d) : "");
+  const posteDe = c => _crmNorm(String(c.titre || "").split(/\s[—·]\s/)[0].replace(/\((cdi|cdd|interim|intérim|stage|alternance)[^)]*\)/i, ""));
+  items.forEach(it => {
+    if (it.src === "appt" && it.canal === "candidature") { it.candId = it.id; return; }
+    if (it.src === "appt" || it.src === "task") {
+      if (it.candId && !parId.has(it.candId)) it.candId = null;
+      return;
+    }
+    it.candId = null;
+    const r = it.raw || {};
+    if (it.src === "legacy-app") {
+      const c = parAncienne.get(r.id);
+      if (c) { it.candId = c.id; it._jumelle = true; }
+    } else if (it.src === "legacy-action") {
+      const c = (r.application_id && parAncienne.get(r.application_id))
+        || ((parUrl.get(r.jobs && r.jobs.url) || []).length === 1 ? parUrl.get(r.jobs.url)[0] : null);
+      if (c) it.candId = c.id;
+    } else if (it.src === "job-email" && it.date) {
+      const avant = (parDossier.get(it.dossier) || []).filter(c => c.date && jour(c.date) <= jour(it.date));
+      if ((parDossier.get(it.dossier) || []).length === 1 && avant.length === 1) it.candId = avant[0].id;
+      else if (avant.length > 1) {
+        const objet = _crmNorm(it.titre);
+        const ok = avant.filter(c => { const p = posteDe(c); return p.length >= 6 && objet.includes(p); });
+        if (ok.length === 1) it.candId = ok[0].id;
+      }
+    }
+  });
+  return items;
+}
+
+// Historique d'une candidature : elle-même et les éléments rattachés, récent → ancien (pas les copies fusionnées).
+// Les copies (même événement en double : ancien et nouveau modèle, ou copie « autre » de la candidature le même jour
+// pour le même poste) sont rangées sous l'élément principal (« copies associées »), jamais supprimées.
+function crmHistoriqueCandidature(items, candId) {
+  const liste = items.filter(i => i.candId === candId && !i._copie && !i._jumelle)
+    .sort((a, b) => (b.date ? b.date.getTime() : 0) - (a.date ? a.date.getTime() : 0));
+  const cand = liste.find(i => i.id === candId);
+  const jour = d => (d ? _crmCleJour(d) : "");
+  const poste = t => _crmNorm(String(t || "").split(/\s[—·]\s/)[0].replace(/\s*\([^)]*\)\s*$/, ""));
+  const note = i => String((i.raw && i.raw.notes) || "").trim();
+  const extra = new Map(), range = new Set();
+  liste.forEach(it => {
+    if (it === cand) return;
+    let princ = null;
+    if (cand && it.src === "appt" && jour(it.date) === jour(cand.date) && poste(it.titre) && poste(it.titre) === poste(cand.titre)) princ = cand;
+    else if (it.legacy && note(it)) princ = liste.find(x => x !== it && !x.legacy && !range.has(x) && jour(x.date) === jour(it.date) && note(x) === note(it)) || null;
+    if (!princ) return;
+    range.add(it);
+    extra.set(princ, (extra.get(princ) || []).concat(it));
+  });
+  return liste.filter(i => !range.has(i))
+    .map(i => extra.has(i) ? Object.assign(Object.create(Object.getPrototypeOf(i)), i, { copies: (i.copies || []).concat(extra.get(i)) }) : i);
+}
+
+// Choix « Offre concernée » (1.44) : rattache l'échange ou l'action à une candidature de l'entreprise,
+// ou à l'entreprise seule (« Aucune offre précise »). Affiché seulement si l'entreprise a au moins une candidature.
+function _crmChoixOffre(idSel, dossierKey, valeur, cache) {
+  const cands = _crmCandidaturesDossier(dossierKey);
+  if (!cands.length) return "";
+  return `<div id="${idSel}-bloc" ${cache ? "hidden" : ""}>
+    <label for="${idSel}">Offre concernée <span class="crm-opt">— l'élément n'apparaîtra que dans l'historique de cette offre</span></label>
+    <select id="${idSel}">
+      <option value="">Aucune offre précise (entreprise)</option>
+      ${cands.map(c => `<option value="${_crmEsc(c.id)}" ${c.id === valeur ? "selected" : ""}>${_crmEsc(_crmResume(String(_simplePoste(c, c.company) || "Candidature"), 60))} · ${_crmJour(c.date)}</option>`).join("")}
+    </select></div>`;
+}
+// Valeur choisie, gardée seulement si la candidature appartient bien à l'entreprise enregistrée.
+function _crmOffreChoisie(idSel, companyId) {
+  const v = _crmVal(idSel), c = v && window._crm ? window._crm.itemById.get(v) : null;
+  return c && c.src === "appt" && c.canal === "candidature" && (!companyId || c.companyId === companyId) ? c : null;
+}
+
+// Candidatures d'une entreprise (pour le choix « Offre concernée »), récentes d'abord.
+function _crmCandidaturesDossier(key) {
+  const S = window._crm;
+  const d = S && key ? S.dossierByKey.get(key) : null;
+  return d ? d.items.filter(i => i.src === "appt" && i.canal === "candidature").sort((a, b) => (b.date || 0) - (a.date || 0)) : [];
+}
+
 // Regroupe les items par entreprise, calcule dernier échange et prochaine action.
 function _crmBuildDossiers() {
   const S = window._crm;
@@ -414,6 +519,8 @@ function _crmBuildDossiers() {
     it.dossier = key;
     d.items.push(it);
   });
+
+  _crmLierCandidatures(S.items);
 
   // Fusion visuelle prudente : même dossier, jour et note intégrale non vide.
   // Les sources restent accessibles dans les détails et ne sont jamais supprimées.
@@ -1486,15 +1593,46 @@ async function _crmEnsureCompany(nom, companyId, ville) {
 // ================================================================
 // FICHE DOSSIER (panneau latéral — ne change pas de page)
 // ================================================================
-function crmOpenDossier(key, focusId) {
+// 1.44 : une candidature s'ouvre sur SA fiche : l'historique de cette offre seulement (voir _crmLierCandidatures).
+// La fiche entreprise (crmOpenDossier sans candidature) garde tout l'historique de l'entreprise.
+function crmOuvrirCandidature(candId, focusId) {
+  const S = window._crm;
+  const c = S && S.itemById.get(candId);
+  if (!c || c.src !== "appt" || c.canal !== "candidature") return false;
+  if (!c.dossier || !S.dossierByKey.get(c.dossier)) { crmEchangeForm(null, candId); return true; }
+  crmOpenDossier(c.dossier, focusId, candId);
+  return true;
+}
+
+// Rouvre la fiche affichée (entreprise ou candidature) après une écriture.
+function _crmRouvrirFiche() {
+  if (!window._crmDossier) return;
+  const c = window._crmCandFiche;
+  if (c && window._crm && window._crm.itemById.get(c)) crmOpenDossier(window._crmDossier, null, c);
+  else crmOpenDossier(window._crmDossier);
+}
+
+function crmOpenDossier(key, focusId, candId) {
   const S = window._crm;
   const d = S && S.dossierByKey.get(key);
   if (!d) return;
+  const cand = candId ? S.itemById.get(candId) : null;
   window._crmDossier = key;
+  window._crmCandFiche = cand ? cand.id : null;
 
   const contacts = S.contacts.filter(c => d.companyId && c.company_id === d.companyId);
-  const fil = d.items.slice().sort((a, b) =>
-    (b.date ? b.date.getTime() : 0) - (a.date ? a.date.getTime() : 0));
+  const fil = cand ? crmHistoriqueCandidature(S.items, cand.id)
+    : d.items.slice().sort((a, b) => (b.date ? b.date.getTime() : 0) - (a.date ? a.date.getTime() : 0));
+  // Copie de l'ancien import (même candidature) : rangée sous la candidature, pas comptée deux fois.
+  const jumelles = new Map();
+  d.items.forEach(i => { if (i._jumelle && i.candId) { if (!jumelles.has(i.candId)) jumelles.set(i.candId, []); jumelles.get(i.candId).push(i); } });
+  const filVisible = fil.filter(i => !i._jumelle);
+  filVisible.forEach(i => { i._jumelles = jumelles.get(i.id) || null; });
+  const todosC = cand ? filVisible.filter(i => i.bucket === "todo" && i.date).sort((a, b) => a.date - b.date) : null;
+  const prochaine = cand ? (todosC[0] || null) : d.prochaine;
+  const nbOffres = d.items.filter(i => i.src === "appt" && i.canal === "candidature").length;
+  const posteC = cand ? String(_simplePoste(cand, d.nom) || "") : "";
+  const ka = _crmEsc(key), kc = cand ? _crmEsc(cand.id) : "";
 
   let panel = document.getElementById("crm-panel");
   if (!panel) {
@@ -1508,7 +1646,10 @@ function crmOpenDossier(key, focusId) {
       <div class="crm-panel-head">
         <div class="crm-panel-identity">
           <h2>${_crmIdentite(d.companyId, d.nom, 32)}</h2>
-          <p>${_crmChamps([String(d.poste || "").replace(/^candidature(?: spontan[ée]e)?\s*[—·-]?\s*/i, ""), d.city])}</p>
+          <p>${cand ? _crmChamps(["📨 " + (posteC && posteC !== "—" ? posteC : "Candidature"), _crmJour(cand.date), d.city])
+                    : _crmChamps([String(d.poste || "").replace(/^candidature(?: spontan[ée]e)?\s*[—·-]?\s*/i, ""), d.city])}</p>
+          ${cand ? `<p class="crm-muted">Historique de cette offre seulement${nbOffres > 1 ? ` · ${nbOffres} offres chez cet employeur` : ""} ·
+              <button class="btn btn-ghost btn-sm" onclick="crmOpenDossier('${ka}')">🏢 Fiche entreprise</button></p>` : ""}
         </div>
         <div class="crm-panel-head-act">
           <button class="crm-panel-close" onclick="crmCompanyForm('${_crmEsc(key)}')"
@@ -1517,9 +1658,9 @@ function crmOpenDossier(key, focusId) {
         </div>
       </div>
 
-      ${d.prochaine ? `<div class="crm-panel-next">
-          ${_crmChamps([_crmTitreCourt(d.prochaine.titre, d.nom), _crmJour(d.prochaine.date)])}
-        </div>` : `<div class="crm-panel-next vide">⚠️ Rien de prévu sur ce dossier</div>`}
+      ${prochaine ? `<div class="crm-panel-next">
+          ${_crmChamps([_crmTitreCourt(prochaine.titre, d.nom), _crmJour(prochaine.date)])}
+        </div>` : `<div class="crm-panel-next vide">⚠️ Rien de prévu sur ${cand ? "cette candidature" : "ce dossier"}</div>`}
 
       <div class="crm-panel-contacts">
         ${contacts.map(c => `<div class="crm-contact">
@@ -1537,27 +1678,27 @@ function crmOpenDossier(key, focusId) {
       <div id="crm-lieu" class="crm-lieu"></div>
 
       <div class="crm-panel-actions">
-        <button class="btn btn-primary btn-sm" onclick="crmEchangeForm('${_crmEsc(key)}')">＋ Échange</button>
-        <button class="btn btn-secondary btn-sm" onclick="crmActionForm('${_crmEsc(key)}')">＋ Action à faire</button>
+        <button class="btn btn-primary btn-sm" onclick="crmEchangeForm('${ka}', null, {candidature:'${kc}'})">＋ Échange</button>
+        <button class="btn btn-secondary btn-sm" onclick="crmActionForm('${ka}', null, {candidature:'${kc}'})">＋ Action à faire</button>
       </div>
 
-      ${_simpleBlocStatut(d)}
+      ${_simpleBlocStatut(d, cand)}
 
 
 
       <div class="crm-panel-fil">
         ${S.emailError ? `<p role="status">Les e-mails n’ont pas pu être chargés. Réessayez en actualisant.</p>` : ""}
-        <div class="crm-panel-fil-titre">Historique chronologique (${fil.length}) · récent → ancien</div>
-        ${fil.length ? fil.map(_crmFilItem).join("") : `<p class="crm-muted">Aucun échange enregistré.</p>`}
+        <div class="crm-panel-fil-titre">${cand ? "Historique de cette offre" : "Historique chronologique"} (${filVisible.length}) · récent → ancien</div>
+        ${filVisible.length ? filVisible.map(i => _crmFilItem(i, !cand && nbOffres > 1)).join("") : `<p class="crm-muted">Aucun échange enregistré.</p>`}
       </div>
     </div>`;
   panel.classList.add("open");
   document.body.classList.add("crm-panel-open");
   if (typeof uiDialogOpen === "function") uiDialogOpen(panel, crmFermerFiche);
-  if (typeof navFicheOuverte === "function") navFicheOuverte(key);
+  if (typeof navFicheOuverte === "function") navFicheOuverte(cand ? "cand:" + _crmRawId(cand.id) : key);
   _crmChargerLieux();
   _crmRemplirLieu(d);
-  if (focusId) _crmSurligner(panel, d, focusId);
+  if (focusId) _crmSurligner(panel, { items: filVisible }, focusId);
 }
 
 // 1.33 : depuis « Activité récente », l'événement cliqué est mis en évidence dans l'historique.
@@ -1583,10 +1724,16 @@ function crmCloseDossier() {
   if (p && typeof uiDialogClose === "function") uiDialogClose(p);
   document.body.classList.remove("crm-panel-open");
   window._crmDossier = null;
+  window._crmCandFiche = null;
 }
 
-function _crmFilItem(it) {
+function _crmFilItem(it, multiOffres) {
   const c   = CRM_CANAL[it.canal] || CRM_CANAL.autre;
+  // Fiche entreprise à plusieurs offres : chaque élément dit à quelle offre il se rapporte (ou « Entreprise »).
+  const S = window._crm, cand = it.candId && S ? S.itemById.get(it.candId) : null;
+  const tagOffre = !multiOffres ? "" : cand
+    ? `<button class="crm-tag" title="Ouvrir l'historique de cette offre" onclick="crmOuvrirCandidature('${_crmEsc(cand.id)}')">📨 ${_crmEsc(_crmResume(String(_simplePoste(cand, cand.company) || "Offre"), 40))} · ${_crmJour(cand.date)}</button>`
+    : `<span class="crm-tag old" title="Rattaché à l'entreprise, sans offre précise">🏢 Entreprise</span>`;
   const res = it.resultat ? CRM_RESULTAT[it.resultat] : null;
   const todo = it.bucket === "todo";
   return `
@@ -1598,8 +1745,10 @@ function _crmFilItem(it) {
         ${todo ? `<span class="crm-tag warn">${it.date && it.date < new Date() ? "à faire · en retard" : "à faire"}</span>` : ""}
         ${res ? `<span class="crm-tag" style="color:${res.color}">${res.emoji} ${res.label}</span>` : ""}
         ${it.legacy ? `<span class="crm-tag old">${it.src === "job-email" ? "e-mail indexé · lecture seule" : "ancien"}</span>` : ""}
+        ${tagOffre}
       </div>
       ${(it.raw && (it.raw.notes || it.raw.visit_notes)) || it.resume ? `<div class="crm-fil-note" style="white-space:pre-wrap;overflow-wrap:anywhere">${_crmEsc([it.raw && (it.raw.notes || it.raw.visit_notes), it.raw && it.raw.next_step].filter(Boolean).join("\n\n") || it.resume)}</div>` : ""}
+      ${it._jumelles ? `<details><summary>Copie de l'ancien import (même candidature)</summary>${it._jumelles.map(x => `<p>${_crmEsc(x.titre)} · ${_crmJour(x.date)} · ${_crmEsc(x.statut)}</p>`).join("")}</details>` : ""}
       ${it.copies ? `<details><summary>${it.copies.length} copie(s) associée(s) — détails conservés</summary>${it.copies.map(x => `<p>${_crmEsc(x.titre)} · ${_crmEsc(x.statut)}<br>${_crmEsc(x.raw && (x.raw.notes || x.raw.visit_notes) || x.resume)}</p>`).join("")}</details>` : ""}
       ${it.url ? `<a class="crm-fil-lien" href="${_crmEsc(it.url)}" target="_blank" rel="noopener">🔗 Voir l'offre</a>` : ""}
     </div>
@@ -1648,6 +1797,9 @@ function crmEchangeForm(dossierKey, itemId, opts = {}) {
   const issueInit = it && it.canal === "candidature" && CRM_ISSUES_SAISIE.includes(it.raw && it.raw.cand_issue) ? it.raw.cand_issue : "";
   const icanalInit = issueInit ? ((it.raw && it.raw.cand_issue_canal) || _crmCanalReponseDe(canal)) : _crmCanalReponseDe(canal);
 
+  const offreInit = it ? (it.candId && it.candId !== it.id ? it.candId : "") : (opts.candidature || "");
+  const cleOffre = d ? d.key : (it ? it.dossier : "");
+
   // Interlocuteurs déjà liés à cet échange.
   const liesNoms = (raw.appointment_contacts || [])
     .map(ac => ac.contacts && ac.contacts.full_name).filter(Boolean).join(", ");
@@ -1694,6 +1846,8 @@ function crmEchangeForm(dossierKey, itemId, opts = {}) {
         <label for="crm-e-url">Lien de l'annonce</label>
         <input type="text" id="crm-e-url" placeholder="https://…" value="${_crmEsc(raw.job_url || "")}">
       </div>
+
+      ${_crmChoixOffre("crm-e-offre", cleOffre, offreInit, canal === "candidature")}
 
       <label for="crm-e-notes">Ce qui s'est dit</label>
       <textarea id="crm-e-notes" rows="4"
@@ -1766,6 +1920,8 @@ function _crmPickCanal(k) {
   // Le lien de l'annonce n'a de sens que pour une candidature.
   const bloc = document.getElementById("crm-e-url-bloc");
   if (bloc) bloc.hidden = (k !== "candidature");
+  const offre = document.getElementById("crm-e-offre-bloc");
+  if (offre) offre.hidden = (k === "candidature");
 }
 function _crmPickRes(k)   { window._crmForm.res   = k; _crmPickBtn("crm-e-res", k); }
 function _crmPickIssue(k) {
@@ -1853,6 +2009,9 @@ async function crmEchangeSave() {
       notes:        notes || null,
       job_url:      choix.key === "candidature" ? (url || null) : null,
     };
+    // 1.44 : offre concernée (une candidature n'est rattachée qu'à elle-même).
+    const offre = choix.key === "candidature" ? null : _crmOffreChoisie("crm-e-offre", companyId);
+    if (choix.key === "candidature" || document.getElementById("crm-e-offre")) champs.candidature_id = offre ? _crmRawId(offre.id) : null;
     // Nouvelle candidature : statut « envoyée » (v1.25).
     const nouvelleCand = !F.itemId && choix.key === "candidature";
     if (nouvelleCand) champs.cand_status = "envoyee";
@@ -1861,7 +2020,7 @@ async function crmEchangeSave() {
       ? await updateAppointment(_crmRawId(F.itemId), champs, contactIds)
       : await createAppointment(window._crmUser, champs, contactIds);
     if (typeof _syncPushAppt === "function") await _syncPushAppt(appt);
-    if (issue) await _crmEnregistrerIssue(choix.key === "candidature" ? appt.id : null, companyId, quand, issue, F.icanal);
+    if (issue) await _crmEnregistrerIssue(choix.key === "candidature" ? appt.id : (offre ? _crmRawId(offre.id) : null), companyId, quand, issue, F.icanal);
 
     // « Et après ? »
     // 1.32 : plus de relance automatique ni de choix « Relancer » (demande d'Alain).
@@ -1870,6 +2029,7 @@ async function crmEchangeSave() {
       {
         const r = await createAppointment(window._crmUser, {
           company_id: companyId, title: objet ? ("RDV — " + objet) : ("RDV " + nom),
+          ...(offre || choix.key === "candidature" ? { candidature_id: offre ? _crmRawId(offre.id) : appt.id } : {}),
           appt_type: "entretien", channel: "en_personne",
           scheduled_at: suiteDate.toISOString(), status: "scheduled",
         }, contactIds);
@@ -1880,7 +2040,7 @@ async function crmEchangeSave() {
     closeModal();
     showToast(F.itemId ? "Échange modifié ✓" : "Échange enregistré ✓");
     await crmRefresh();
-    if (window._crmDossier) crmOpenDossier(window._crmDossier);
+    _crmRouvrirFiche();
   } catch (e) {
     if (btn) { btn.disabled = false; btn.textContent = "Enregistrer"; }
     showToast("Échec : " + (e.message || e), "error");
@@ -1948,6 +2108,7 @@ function crmActionForm(dossierKey, itemId, opts = {}) {
   const raw = it ? (it.raw || {}) : {};
   const socA = _crmSociete(it ? it.company : (d ? d.nom : (opts.company || "")));
   const villeInitA = (socA && socA.city) || (d ? d.city : "") || "";
+  const offreInitA = it ? (it.candId || "") : (opts.candidature || "");
 
   showModal(`
     <div class="crm-form">
@@ -1972,6 +2133,8 @@ function crmActionForm(dossierKey, itemId, opts = {}) {
       <label for="crm-a-ville">Ville <span class="crm-opt">(facultatif)</span></label>
       <input type="text" id="crm-a-ville" autocomplete="off" placeholder="ex : Pérols"
              value="${_crmEsc(villeInitA)}">
+
+      ${_crmChoixOffre("crm-a-offre", d ? d.key : (it ? it.dossier : ""), offreInitA, false)}
 
       <label for="crm-a-notes">Note <span class="crm-opt">(facultatif)</span></label>
       <textarea id="crm-a-notes" rows="2">${_crmEsc(raw.notes || "")}</textarea>
@@ -2001,6 +2164,14 @@ async function crmActionSave(itemId) {
       company_id: companyId, title: titre, due_date: quand.toISOString(),
       notes: notes || null,
     };
+    // 1.44 : offre concernée → tasks.appointment_id (colonne existante).
+    if (document.getElementById("crm-a-offre")) {
+      const o = _crmOffreChoisie("crm-a-offre", companyId);
+      const avant = itemId && _crmGet(itemId) && _crmGet(itemId).raw ? _crmGet(itemId).raw.appointment_id : null;
+      const avantCand = avant && window._crm.itemById.get("appt:" + avant);
+      // Un lien vers un rendez-vous qui n'est pas une candidature est conservé si aucune offre n'est choisie.
+      champs.appointment_id = o ? _crmRawId(o.id) : (avant && !(avantCand && avantCand.canal === "candidature") ? avant : null);
+    }
     const t = itemId
       ? await updateTask(_crmRawId(itemId), champs)
       : await createTask(window._crmUser, Object.assign({ task_type: "autre", status: "todo" }, champs));
@@ -2008,7 +2179,7 @@ async function crmActionSave(itemId) {
     closeModal();
     showToast(itemId ? "Action modifiée ✓" : "Action ajoutée ✓");
     await crmRefresh();
-    if (window._crmDossier) crmOpenDossier(window._crmDossier);
+    _crmRouvrirFiche();
   } catch (e) {
     if (btn) { btn.disabled = false; btn.textContent = "Enregistrer"; }
     showToast("Échec : " + (e.message || e), "error");
@@ -2160,7 +2331,7 @@ async function crmContactSave(companyId, contactId) {
     closeModal();
     showToast("Contact enregistré ✓");
     await crmRefresh();
-    if (window._crmDossier) crmOpenDossier(window._crmDossier);
+    _crmRouvrirFiche();
   } catch (e) {
     if (btn) { btn.disabled = false; btn.textContent = "Enregistrer"; }
     showToast("Échec : " + (e.message || e), "error");
@@ -2174,7 +2345,7 @@ async function crmContactDelete(contactId) {
     closeModal();
     showToast("Contact supprimé");
     await crmRefresh();
-    if (window._crmDossier) crmOpenDossier(window._crmDossier);
+    _crmRouvrirFiche();
   } catch (e) { showToast("Échec : " + (e.message || e), "error"); }
 }
 
@@ -2971,7 +3142,8 @@ function crmActiviteRecente(items, periode = "semaine", now = new Date(), plage 
     .filter(c => c.src === "appt" && c.canal === "candidature" && !c._copie && CRM_ISSUES_HUMAINES.includes(c.issue) && dans(c.date))
     .map(cand => {
       const j0 = new Date(cand.date); j0.setHours(0, 0, 0, 0);
-      const msgs = reel(cand) ? evts.filter(e => e.dossier === cand.dossier && e.date >= j0).sort((x, y) => y.date - x.date) : [];
+      const msgs = reel(cand) ? _crmVoisinsCandidature(cand, evts.filter(e => e.dossier === cand.dossier).concat(items.filter(c => c.dossier === cand.dossier && c.src === "appt" && c.canal === "candidature")))
+        .filter(e => e.canal !== "candidature" && e.date >= j0).sort((x, y) => y.date - x.date) : [];
       const ev = msgs.find(e => e.src !== "job-email") || msgs[0] || null;
       const it = ev || cand;
       const issueAt = cand.raw && cand.raw.cand_issue_at ? _crmDate(cand.raw.cand_issue_at) : null;
@@ -3026,6 +3198,8 @@ function crmVoirActivite(itemId) {
   const S = window._crm;
   const it = S && (S.itemById.get(itemId) || S.items.find(i => i.id === itemId));
   if (!it) return;
+  // 1.44 : un élément rattaché à une offre s'ouvre dans l'historique de cette offre.
+  if (it.candId && crmOuvrirCandidature(it.candId, it.id)) return;
   if (it.dossier && it.dossier !== CRM_SANS_DOSSIER && S.dossierByKey.get(it.dossier)) { crmOpenDossier(it.dossier, it.id); return; }
   if (it.src === "appt") { crmEchangeForm(null, it.id); return; }
   if (it.src === "task") { crmActionForm(null, it.id); return; }
@@ -3200,7 +3374,7 @@ function _simpleRenderCandidatures() {
 
   const ligne = c => {
     const d = _simpleDossierDe(c);
-    const ouvrir = d.key ? `crmOpenDossier('${_crmEsc(d.key)}')` : `crmEchangeForm(null,'${_crmEsc(c.id)}')`;
+    const ouvrir = d.key ? `crmOuvrirCandidature('${_crmEsc(c.id)}')` : `crmEchangeForm(null,'${_crmEsc(c.id)}')`;
     const poste = _simplePoste(c, c.company);
     return _tdbLi({
       ouvrir,
@@ -3332,10 +3506,12 @@ function _simpleRenderEntreprises() {
 }
 
 // ── Fiche entreprise : bloc statut de la candidature ─────────
-function _simpleBlocStatut(d) {
+function _simpleBlocStatut(d, cand) {
   const k = _crmEsc(d.key);
   if (!_crmDossierReel(d)) return "";
-  if (!d.candidature) {
+  // 1.44 : sur la fiche d'une candidature, le statut est celui de CETTE candidature.
+  const c = cand || d.candidature, st = c ? c.candStatut : null, kc = cand ? `,'${_crmEsc(cand.id)}'` : "";
+  if (!c) {
     return `<div class="kd-fiche-statut">
       <span class="crm-muted">Pas encore de candidature enregistrée.</span>
       <button class="btn btn-ghost btn-sm" onclick="crmEchangeForm('${k}', null, {canal:'candidature'})">＋ Candidature</button>
@@ -3345,35 +3521,34 @@ function _simpleBlocStatut(d) {
   const boutons = [
     ["reponse", "📩 Réponse reçue"], ["entretien", "🤝 Entretien prévu"], ["refus", "❌ Refus"],
     ["sans_suite", "📁 Sans suite"], ["embauche", "🎉 Embauché"],
-  ].filter(([s]) => s !== d.candStatut);
+  ].filter(([s]) => s !== st);
   return `<div class="kd-fiche-statut">
-    <div><span class="kd-field">Candidature</span><span class="kd-field">${_crmJour(d.candidature.date)}</span><span class="kd-field">${_simplePill(d.candStatut)}</span></div>
+    <div><span class="kd-field">Candidature</span><span class="kd-field">${_crmJour(c.date)}</span><span class="kd-field">${_simplePill(st)}</span></div>
     <div class="kd-fiche-btns">
       ${boutons.map(([s, lab]) => `<button class="btn btn-ghost btn-sm" title="${ST[s] ? ST[s].label : s}"
-          onclick="crmCandStatut('${k}','${s}')">${lab}</button>`).join("")}
+          onclick="crmCandStatut('${k}','${s}'${kc})">${lab}</button>`).join("")}
     </div>
   </div>`;
 }
 
 // Change le statut de la candidature d'un dossier.
-async function crmCandStatut(dossierKey, statut) {
+async function crmCandStatut(dossierKey, statut, candId) {
   const S = window._crm;
   const d = S && S.dossierByKey.get(dossierKey);
-  if (!d || !d.candidature) return;
+  const cible = candId ? S && S.itemById.get(candId) : d && d.candidature;
+  if (!d || !cible) return;
   const res = { refus: "negatif", reponse: "positif", entretien: "positif", embauche: "positif" }[statut];
   try {
     const champs = { cand_status: statut };
     if (res) champs.result = res;
-    await updateAppointment(_crmRawId(d.candidature.id), champs);
+    await updateAppointment(_crmRawId(cible.id), champs);
     const m = _simpleStatuts()[statut];
     showToast("Statut : " + (m ? m.label : statut));
     await crmRefresh();
     if (statut === "entretien") {
       // Proposer tout de suite de noter la date de l'entretien.
-      crmEchangeForm(dossierKey, null, { canal: "entretien", date: _crmPlusJours(1).toISOString() });
-    } else if (window._crmDossier) {
-      crmOpenDossier(dossierKey);
-    }
+      crmEchangeForm(dossierKey, null, { canal: "entretien", date: _crmPlusJours(1).toISOString(), candidature: cible.id });
+    } else _crmRouvrirFiche();
   } catch (e) { showToast("Échec : " + (e.message || e), "error"); }
 }
 
@@ -3517,6 +3692,13 @@ function _crmEstEntretienEmployeur(it) {
 }
 
 // Calcule l'issue de chaque candidature modifiable (it.issue, it.issueCanal, it.issueRegle).
+// Éléments d'un dossier qui concernent la candidature cand : ceux qui lui sont rattachés ; les éléments sans offre
+// précise seulement si l'entreprise n'a qu'une candidature (sinon on ne devine pas à quelle offre ils répondent).
+function _crmVoisinsCandidature(cand, voisins) {
+  const seule = voisins.filter(x => x.src === "appt" && x.canal === "candidature").length <= 1;
+  return voisins.filter(x => x.candId === cand.id || (!x.candId && seule));
+}
+
 function _crmCalculerIssues(S, now = new Date()) {
   const C = _crmCampagne();
   if (!S || !C) return;
@@ -3524,7 +3706,8 @@ function _crmCalculerIssues(S, now = new Date()) {
   S.items.forEach(it => { if (!parDossier.has(it.dossier)) parDossier.set(it.dossier, []); parDossier.get(it.dossier).push(it); });
   S.items.forEach(it => {
     if (it.src !== "appt" || it.canal !== "candidature") return;
-    const voisins = it.dossier && it.dossier !== CRM_SANS_DOSSIER ? (parDossier.get(it.dossier) || []) : [];
+    // 1.44 : seuls comptent les éléments de CETTE offre, ou ceux de l'entreprise si elle n'a qu'une candidature.
+    const voisins = _crmVoisinsCandidature(it, it.dossier && it.dossier !== CRM_SANS_DOSSIER ? (parDossier.get(it.dossier) || []) : []);
     const jour = it.date ? _crmCleJour(it.date) : "";
     const entretienApres = voisins.some(x => _crmEstEntretienEmployeur(x) && x.date && it.date
       && (x.src === "legacy-app" ? _crmCleJour(x.date) === jour : x.date >= it.date));
@@ -3916,7 +4099,7 @@ function _simpleRenderBilanListe(cle) {
     if (src.src !== "temps") {
       // Un rendez-vous France Travail s'ouvre seul (la fiche France Travail est très longue) ; le reste ouvre sa fiche entreprise.
       const d = src.src === "appt" && crmClasseFT(src) ? null : _simpleDossierDe(src);
-      ouvrir = d && d.key ? `crmOpenDossier('${_crmEsc(d.key)}')` : `crmEchangeForm(null,'${_crmEsc(src.id)}')`;
+      ouvrir = d && d.key ? (src.candId ? `crmVoirActivite('${_crmEsc(src.id)}')` : `crmOpenDossier('${_crmEsc(d.key)}')`) : `crmEchangeForm(null,'${_crmEsc(src.id)}')`;
     }
     return _tdbLi({
       ouvrir, cls: src.src === "temps" ? "kd-li-temps" : "",
