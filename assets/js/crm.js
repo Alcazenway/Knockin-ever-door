@@ -1481,7 +1481,7 @@ async function _crmEnsureCompany(nom, companyId, ville) {
 // ================================================================
 // FICHE DOSSIER (panneau latéral — ne change pas de page)
 // ================================================================
-function crmOpenDossier(key) {
+function crmOpenDossier(key, focusId) {
   const S = window._crm;
   const d = S && S.dossierByKey.get(key);
   if (!d) return;
@@ -1551,6 +1551,18 @@ function crmOpenDossier(key) {
   if (typeof uiDialogOpen === "function") uiDialogOpen(panel, crmCloseDossier);
   _crmChargerLieux();
   _crmRemplirLieu(d);
+  if (focusId) _crmSurligner(panel, d, focusId);
+}
+
+// 1.33 : depuis « Activité récente », l'événement cliqué est mis en évidence dans l'historique.
+function _crmSurligner(panel, d, focusId) {
+  const cible = d.items.find(i => i.id === focusId || (i.copies || []).some(c => c.id === focusId));
+  const el = cible && Array.from(panel.querySelectorAll("[data-item]")).find(x => x.getAttribute("data-item") === cible.id);
+  if (!el) return;
+  el.classList.add("kd-surligne");
+  el.setAttribute("tabindex", "-1");
+  el.scrollIntoView({ block: "center" });
+  el.focus({ preventScroll: true });
 }
 
 function crmCloseDossier() {
@@ -1566,7 +1578,7 @@ function _crmFilItem(it) {
   const res = it.resultat ? CRM_RESULTAT[it.resultat] : null;
   const todo = it.bucket === "todo";
   return `
-  <div class="crm-fil ${todo ? "todo" : ""}">
+  <div class="crm-fil ${todo ? "todo" : ""}" data-item="${_crmEsc(it.id)}">
     <div class="crm-fil-body">
       <div class="crm-fil-titre">${_crmObjetAccueil(it)}${_crmChamps([_crmJour(it.date)])}
         ${_crmBtnEdit(it, false)}
@@ -2339,8 +2351,10 @@ function _simpleVille(it) {
 // ── 🏠 Aujourd'hui ────────────────────────────────────────────
 async function renderAujourdhui(userId) {
   const jour = new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+  _simpleActSurveiller();
   if (await _simpleOuvrir(userId, "aujourdhui", "Aujourd'hui — " + jour, "", "")) {
     _simpleRenderAujourdhui();
+    _simpleActRafraichir();   // données en cache depuis plus d'une minute → rechargées
   }
 }
 
@@ -2481,7 +2495,7 @@ function _simpleRenderAujourdhui() {
   const pill = (k, lab, n) => `<button class="crm-pill ${onglet === k ? "on" : ""}" aria-pressed="${onglet === k}" onclick="homeSetOnglet('${k}')">${lab} (${n})</button>`;
   const retardSemaine = semaine.filter(i => _crmJoursDepuis(i.date) < 0).length;
 
-  root.innerHTML = `
+  root.innerHTML = `${_simpleBlocActivite()}
     <div class="kd-kpis kd-home-kpis">
       ${kpi(env30.length, "candidatures envoyées (30 j)", cands.length + " au total" + (campagne ? " · " + campagne + " par la campagne" : ""), "navigate('candidatures')")}
       ${kpi(repondues.length, "réponses reçues", "candidatures des 90 derniers jours", "window._candFiltre='reponse';navigate('candidatures')")}
@@ -2498,6 +2512,273 @@ function _simpleRenderAujourdhui() {
 }
 
 function homeSetOnglet(k) { window._homeTab = k; _simpleRenderAujourdhui(); }
+
+// ── 1.33 : vignette « Activité récente » (en tête d'Aujourd'hui) ──
+// Réponses d'employeurs d'abord, puis actions réalisées regroupées par jour et par type.
+// Logique pure (crmActiviteRecente) séparée du rendu pour être testée.
+window._actPeriode = "7j";           // 7j (7 jours calendaires, aujourd'hui compris) | hier
+window._actOuverts = new Set();      // lots dépliés, conservés au rafraîchissement
+window._actChargement = false;
+const CRM_ACT_AGE_MIN = 60000;       // pas de rechargement si les données ont moins d'une minute
+const CRM_ACT_PERIODE_MS = 5 * 60000; // rafraîchissement périodique : 5 minutes
+
+const CRM_ACT_TYPES = {
+  candidature: { emoji: "📨", un: "Candidature envoyée", plusieurs: "candidatures envoyées" },
+  relance:     { emoji: "🔁", un: "Relance faite",       plusieurs: "relances faites" },
+  action:      { emoji: "✓",  un: "Action terminée",     plusieurs: "actions terminées" },
+  email:       { emoji: "✉️", un: "E-mail envoyé",       plusieurs: "e-mails envoyés" },
+  appel:       { emoji: "📞", un: "Appel passé",         plusieurs: "appels passés" },
+  rdv:         { emoji: "🤝", un: "Rendez-vous",         plusieurs: "rendez-vous" },
+  visite:      { emoji: "🚪", un: "Visite",              plusieurs: "visites" },
+  salon:       { emoji: "🎪", un: "Salon",               plusieurs: "salons" },
+  echange:     { emoji: "•",  un: "Échange",             plusieurs: "échanges" },
+};
+const CRM_ACT_REPONSE_MAIL = ["convocation", "reponse_positive", "refus"];
+
+// Bornes de la période : [debut, fin[ en jours calendaires locaux.
+function _crmActBornes(periode, now) {
+  const auj = new Date(now); auj.setHours(0, 0, 0, 0);
+  const jour = n => { const d = new Date(auj); d.setDate(d.getDate() + n); return d; };
+  return periode === "hier" ? { debut: jour(-1), fin: auj } : { debut: jour(-6), fin: jour(1) };
+}
+
+// Date de réalisation : une tâche terminée compte le jour où elle a été cochée.
+function _crmActDate(it) {
+  if (it.src === "task" && it.raw && it.raw.updated_at) return _crmDate(it.raw.updated_at) || it.date;
+  return it.date;
+}
+
+function _crmActEstReponse(it) {
+  if (!it || it.statut === "cancelled" || it.bucket !== "done") return false;
+  if (it.src === "job-email") return CRM_ACT_REPONSE_MAIL.includes(it.raw && it.raw.category);
+  return (it.canal === "email_recu" || it.canal === "appel_entrant") && it.src !== "legacy-journal";
+}
+
+function _crmActType(it) {
+  if (it.canal === "candidature") return "candidature";
+  if (it.src === "task") {
+    return (it.raw && it.raw.task_type === "relance") || /^\s*relanc/i.test(it.titre || "") ? "relance" : "action";
+  }
+  return { email_envoye: "email", appel_sortant: "appel", entretien: "rdv",
+           visite_terrain: "visite", salon: "salon" }[it.canal] || "echange";
+}
+
+function _crmActEstAction(it) {
+  if (!it || it.bucket !== "done" || it.src === "job-email" || _crmActEstReponse(it)) return false;
+  return !["cancelled", "rescheduled"].includes(it.statut);
+}
+
+// Candidature du même dossier la plus proche avant la réponse (sinon la plus récente).
+function _crmActCandidature(items, it) {
+  if (!it.dossier || it.dossier === CRM_SANS_DOSSIER) return null;
+  const cands = items.filter(c => c.src === "appt" && c.canal === "candidature" && c.dossier === it.dossier && c.date)
+    .sort((a, b) => b.date - a.date);
+  return cands.find(c => c.date <= it.date) || cands[0] || null;
+}
+
+function _crmActIssue(it, cand) {
+  const cat = it.src === "job-email" && it.raw ? it.raw.category : "";
+  if (cat === "refus" || it.resultat === "negatif") return "refus";
+  if (cat === "convocation") return "entretien";
+  if (cat === "reponse_positive" || it.resultat === "positif") return "reponse";
+  if (cand && ["refus", "entretien", "embauche"].includes(cand.candStatut)) return cand.candStatut;
+  return "reponse";
+}
+
+function _crmActResume(it) {
+  const brut = (it.src !== "job-email" && it.raw && it.raw.notes) || "";
+  const texte = brut || _crmTitreCourt(String(it.titre || ""), it.company);
+  // La date est déjà dans la colonne « Reçue le » : un préfixe « 08/12/2026 17 h 04 — » est retiré.
+  return _crmResume(texte.replace(/^\s*\d{1,2}\/\d{1,2}(?:\/\d{2,4})?(?:\s*(?:à\s*)?\d{1,2}\s*h\s*\d{0,2})?\s*[—–:-]\s*/i, ""), 120);
+}
+
+function _crmCleJour(d) {
+  const p = n => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+}
+
+// items : tous les items normalisés ; renvoie réponses, lots d'actions et compteurs.
+function crmActiviteRecente(items, periode = "7j", now = new Date()) {
+  const { debut, fin } = _crmActBornes(periode, now);
+  const dans = d => d && d >= debut && d < fin;
+
+  const brutes = items.filter(it => _crmActEstReponse(it) && dans(it.date));
+  // Un e-mail indexé doublonne souvent l'échange saisi le même jour pour la même entreprise.
+  const saisies = new Set(brutes.filter(it => it.src !== "job-email").map(it => it.dossier + "|" + _crmCleJour(it.date)));
+  const reponses = brutes
+    .filter(it => it.src !== "job-email" || !saisies.has(it.dossier + "|" + _crmCleJour(it.date)))
+    .sort((a, b) => b.date - a.date)
+    .map(it => {
+      const cand = _crmActCandidature(items, it);
+      const suite = it.raw && it.raw.next_step ? _crmResume(it.raw.next_step, 90) : "";
+      return { it, date: it.date, cand, issue: _crmActIssue(it, cand), resume: _crmActResume(it), suite };
+    });
+
+  const parCle = new Map();
+  items.forEach(it => {
+    if (!_crmActEstAction(it)) return;
+    const d = _crmActDate(it);
+    if (!dans(d)) return;
+    const type = _crmActType(it), cle = _crmCleJour(d) + "|" + type;
+    if (!parCle.has(cle)) {
+      const jour = new Date(d); jour.setHours(0, 0, 0, 0);
+      parCle.set(cle, { cle, jour, type, items: [] });
+    }
+    parCle.get(cle).items.push(it);
+  });
+  const lots = Array.from(parCle.values());
+  lots.forEach(l => l.items.sort((a, b) => _crmActDate(b) - _crmActDate(a)));
+  lots.sort((a, b) => (b.jour - a.jour) || (b.items.length - a.items.length) || a.type.localeCompare(b.type));
+
+  const nbActions = lots.reduce((n, l) => n + l.items.length, 0);
+  return {
+    periode, debut, fin, reponses, lots,
+    compteurs: { reponses: reponses.length, actions: nbActions,
+                 candidatures: lots.filter(l => l.type === "candidature").reduce((n, l) => n + l.items.length, 0) },
+  };
+}
+
+function crmActLibelleLot(lot) {
+  const t = CRM_ACT_TYPES[lot.type] || CRM_ACT_TYPES.echange;
+  return lot.items.length > 1 ? lot.items.length + " " + t.plusieurs : t.un;
+}
+
+// Détail d'une action : son objet, sauf pour une relance (« Relancer » redirait « Relance faite »).
+function _crmActDetail(it) {
+  return _crmActType(it) === "relance" ? "" : _simpleTitreAccueil(it);
+}
+
+function _crmActJour(d) {
+  return d ? d.toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" }) : "—";
+}
+
+// Clic sur une ligne : fiche entreprise avec l'événement mis en évidence, sinon l'événement lui-même.
+function crmVoirActivite(itemId) {
+  const S = window._crm;
+  const it = S && (S.itemById.get(itemId) || S.items.find(i => i.id === itemId));
+  if (!it) return;
+  if (it.dossier && it.dossier !== CRM_SANS_DOSSIER && S.dossierByKey.get(it.dossier)) { crmOpenDossier(it.dossier, it.id); return; }
+  if (it.src === "appt") { crmEchangeForm(null, it.id); return; }
+  if (it.src === "task") { crmActionForm(null, it.id); return; }
+  window._crmTab = "done"; navigate("suivi");
+}
+
+function homeSetPeriode(p) {
+  window._actPeriode = p === "hier" ? "hier" : "7j";
+  try { localStorage.setItem("kd-activite-periode", window._actPeriode); } catch (_) {}
+  _simpleRenderAujourdhui();
+}
+
+function crmActToggle(el) {
+  const cle = el && el.getAttribute("data-lot");
+  if (!cle) return;
+  if (el.open) window._actOuverts.add(cle); else window._actOuverts.delete(cle);
+}
+
+function _simpleBlocActivite() {
+  const S = window._crm;
+  const A = crmActiviteRecente(S.items, window._actPeriode, new Date());
+  const hier = A.periode === "hier";
+  const quand = hier ? "hier" : "sur ces 7 jours";
+  const ouvrir = it => `crmVoirActivite('${_crmEsc(it.id)}')`;
+  const nomDe = it => it.company || "Sans entreprise";
+  const td = (champ, html, cls = "") => `<td data-field="${champ}" class="${cls}${html === "—" ? " kd-vide" : ""}">${html}</td>`;
+
+  const ligneReponse = r => `<tr onclick="${ouvrir(r.it)}">
+      ${td("Reçue le", _crmActJour(r.date) + (_crmHeure(r.date) ? " · " + _crmHeure(r.date) : ""), "kd-nowrap kd-date-cell")}
+      <td><button class="kd-open kd-table-open" onclick="event.stopPropagation();${ouvrir(r.it)}" aria-label="Ouvrir la réponse de ${_crmEsc(nomDe(r.it))}">${_crmIdentite(r.it.companyId, nomDe(r.it))}</button></td>
+      ${td("Poste", _crmEsc(_simplePoste(r.cand, r.it.company)))}
+      ${td("Réponse", _crmEsc(r.resume) || "—", "kd-act-resume")}
+      ${td("Issue", _simplePill(r.issue) || "—")}
+      ${td("Suite", _crmEsc(r.suite) || "—")}
+    </tr>`;
+  const reponses = A.reponses.length
+    ? `<table class="kd-table kd-table-commune kd-table-act"><thead><tr>${["Reçue le", "Entreprise", "Poste", "Réponse", "Issue", "Suite"].map(h => `<th scope="col">${h}</th>`).join("")}</tr></thead>
+       <tbody>${A.reponses.map(ligneReponse).join("")}</tbody></table>`
+    : `<p class="kd-act-aucune">Aucune réponse d'employeur ${quand}.</p>`;
+
+  const ligneAction = it => {
+    const cand = it.canal === "candidature" ? it : null;
+    const quoi = it.canal === "candidature" ? _simplePoste(cand, it.company) : _crmActDetail(it);
+    return `<tr onclick="${ouvrir(it)}">
+      <td><button class="kd-open kd-table-open" onclick="event.stopPropagation();${ouvrir(it)}">${_crmIdentite(it.companyId, nomDe(it))}</button></td>
+      ${td(it.canal === "candidature" ? "Poste" : "Action", _crmEsc(quoi || "—") || "—")}
+    </tr>`;
+  };
+  const tableActions = lot => `<table class="kd-table kd-table-commune kd-table-act"><thead><tr><th scope="col">Entreprise</th><th scope="col">${lot.type === "candidature" ? "Poste" : "Action"}</th></tr></thead>
+      <tbody>${lot.items.map(ligneAction).join("")}</tbody></table>`;
+  const lotHtml = lot => {
+    const t = CRM_ACT_TYPES[lot.type] || CRM_ACT_TYPES.echange;
+    if (lot.items.length === 1) {
+      const it = lot.items[0];
+      const detail = it.canal === "candidature" ? _simplePoste(it, it.company) : _crmActDetail(it);
+      return `<button class="kd-act-seul" onclick="${ouvrir(it)}">
+          <span class="kd-act-jour">${_crmActJour(lot.jour)}</span>
+          <span class="kd-act-type"><span aria-hidden="true">${t.emoji}</span> ${_crmEsc(t.un)}</span>
+          <span class="kd-act-qui">${_crmIdentite(it.companyId, nomDe(it), 22)}</span>
+          <span class="kd-act-detail">${detail && detail !== "—" && _crmNorm(detail) !== _crmNorm(t.un) ? _crmEsc(detail) : ""}</span>
+        </button>`;
+    }
+    const noms = Array.from(new Set(lot.items.map(nomDe)));
+    const apercu = noms.slice(0, 3).join(", ") + (noms.length > 3 ? " +" + (noms.length - 3) : "");
+    return `<details class="kd-lot" data-lot="${_crmEsc(lot.cle)}" ontoggle="crmActToggle(this)"${window._actOuverts.has(lot.cle) ? " open" : ""}>
+        <summary>
+          <span class="kd-act-jour">${_crmActJour(lot.jour)}</span>
+          <span class="kd-act-type"><span aria-hidden="true">${t.emoji}</span> <strong>${_crmEsc(crmActLibelleLot(lot))}</strong></span>
+          <span class="kd-act-qui kd-act-apercu">${_crmEsc(apercu)}</span>
+        </summary>
+        ${tableActions(lot)}
+      </details>`;
+  };
+  const actions = A.lots.length
+    ? A.lots.map(lotHtml).join("")
+    : `<p class="kd-act-aucune">Aucune action réalisée ${quand}.</p>`;
+
+  const c = A.compteurs;
+  const maj = S.loadedAt ? S.loadedAt.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) : "";
+  const meta = [
+    c.reponses + (c.reponses > 1 ? " réponses" : " réponse"),
+    c.actions + (c.actions > 1 ? " actions" : " action"),
+    maj ? "à jour à " + maj : "",
+  ].filter(Boolean).join(" · ");
+  const bouton = (k, lab) => `<button class="crm-pill ${A.periode === k ? "on" : ""}" aria-pressed="${A.periode === k}" onclick="homeSetPeriode('${k}')">${lab}</button>`;
+  return `
+    <section class="kd-activite" aria-labelledby="kd-act-titre">
+      <div class="kd-act-tete">
+        <h2 id="kd-act-titre">Activité récente</h2>
+        <div class="kd-act-periode" role="group" aria-label="Période affichée">${bouton("7j", "7 jours")}${bouton("hier", "Hier")}</div>
+        <span class="kd-act-meta" role="status">${meta}</span>
+      </div>
+      <h3 class="kd-act-sous">Réponses reçues</h3>
+      <div class="kd-act-bloc kd-act-reponses">${reponses}</div>
+      <h3 class="kd-act-sous">Actions réalisées</h3>
+      <div class="kd-act-bloc kd-act-lots">${actions}</div>
+    </section>`;
+}
+
+// Recharge les données si elles datent (ouverture, retour sur l'onglet, minuteur).
+// Jamais pendant une saisie : formulaire ou fiche ouverts, on attend le prochain passage.
+async function _simpleActRafraichir(ageMin = CRM_ACT_AGE_MIN) {
+  const S = window._crm;
+  if (!S || !window._crmUser || window._simpleEcran !== "aujourdhui" || window._actChargement) return;
+  if (!document.getElementById("simple-root") || document.hidden) return;
+  if (document.querySelector("#modal-overlay.show, #crm-panel.open")) return;
+  if (S.loadedAt && Date.now() - S.loadedAt.getTime() < ageMin) return;
+  window._actChargement = true;
+  try {
+    await crmLoad(window._crmUser, true);
+    if (window._simpleEcran === "aujourdhui") _simpleRedessiner();
+  } catch (_) { /* silencieux : la page garde les données déjà affichées */ }
+  finally { window._actChargement = false; }
+}
+
+function _simpleActSurveiller() {
+  if (window._actSurveille) return;
+  window._actSurveille = true;
+  try { const p = localStorage.getItem("kd-activite-periode"); if (p === "hier" || p === "7j") window._actPeriode = p; } catch (_) {}
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) _simpleActRafraichir(); });
+  setInterval(() => _simpleActRafraichir(CRM_ACT_PERIODE_MS - 5000), CRM_ACT_PERIODE_MS);
+}
 
 // ── 📨 Candidatures ───────────────────────────────────────────
 async function renderCandidatures(userId) {
