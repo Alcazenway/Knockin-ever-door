@@ -3715,6 +3715,10 @@ body:has(#modal-overlay.show) .kd-add-menu, body:has(#crm-panel.open) .kd-add-me
 .kd-carte-afaire    { --kd-accent: #2563EB; --kd-teinte: #EFF4FF; }
 .kd-carte-encours   { --kd-accent: #D97706; --kd-teinte: #FFF7ED; }
 .kd-carte-realisees { --kd-accent: #7C3AED; --kd-teinte: #F5F3FF; }
+.kd-carte-sansreponse { --kd-accent: #64748B; --kd-teinte: #F1F5F9; }
+.kd-sr-resume { margin: .15rem .6rem .35rem; color: #667085; font-size: .8rem; }
+.kd-li-attente { color: #98A2B3; font-size: .78rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.kd-li-histo { color: #98A2B3; font-size: .76rem; }
 .kd-carte-tete { margin: 0; flex: none; font-size: 1rem; }
 .kd-carte-tete button { display: flex; align-items: center; gap: .6rem; width: 100%; min-height: 52px; padding: .8rem 1.1rem; border: 0;
   background: #fff; color: var(--text); font: inherit; font-weight: 650; text-align: left; cursor: pointer; }
@@ -3792,7 +3796,7 @@ body:has(#modal-overlay.show) .kd-add-menu, body:has(#crm-panel.open) .kd-add-me
 @media (max-width: 900px) {
   .kd-tdb { display: flex; flex-direction: column; gap: .75rem; }
   .kd-tdb-col { display: contents; }
-  .kd-carte-reponses { order: 1; } .kd-carte-afaire { order: 2; } .kd-carte-encours { order: 3; } .kd-carte-realisees { order: 4; }
+  .kd-carte-reponses { order: 1; } .kd-carte-afaire { order: 2; } .kd-carte-encours { order: 3; } .kd-carte-sansreponse { order: 4; } .kd-carte-realisees { order: 5; }
   .kd-carte.ouverte { min-height: 7.5rem; }
 }
 @media (max-width: 768px) {

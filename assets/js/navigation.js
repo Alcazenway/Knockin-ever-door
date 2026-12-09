@@ -3,7 +3,7 @@
 // ============================================================
 // Une vue = une adresse : #page[/sous-vue][?filtres][&fiche=<dossier>]
 //   #bilan                      Bilan
-//   #bilan/ignoree              Liste derrière un chiffre du Bilan, même période (« Bilan › Ignorée »)
+//   #bilan/ignoree              Liste derrière un chiffre du Bilan, même période (« Bilan › Ghosté »)
 //   #candidatures?statut=refus&q=sete
 //   #entreprises?filtre=all&fiche=c%3A<id>   fiche ouverte par-dessus la liste
 // Le bouton Retour du navigateur et le geste Retour d'Android remontent ces vues ;

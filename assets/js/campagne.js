@@ -269,15 +269,16 @@
 
   // ── Décompte des réponses (1.36) : une seule issue par candidature ──
   // Stockées (appointments.cand_issue) : positive · refus · redirection · accuse_auto · non_delivree.
-  // Calculées : en_attente (aucune réponse, envoi ≤ 30 jours) · ignoree (aucune réponse au 31ᵉ jour).
+  // Calculées : en_attente (aucune réponse, envoi ≤ 30 jours) · ignoree = « Ghosté » (1.42 : aucune réponse humaine au 31ᵉ jour,
+  // un simple accusé de réception automatique compris — personne n'a répondu).
   const IGNOREE_JOURS = 30;
   const ISSUES = {
     positive:     { label: "Positive",           humaine: true,  couleur: "#16a34a", desc: "Entretien, appel ou suite proposée." },
     refus:        { label: "Refus explicite",    humaine: true,  couleur: "#dc2626", desc: "On te dit clairement non." },
     redirection:  { label: "Redirection",        humaine: true,  couleur: "#2563eb", desc: "On te demande de postuler ailleurs." },
-    accuse_auto:  { label: "Accusé de réception", humaine: false, couleur: "#94a3b8", desc: "Simple accusé de réception (robot ou réponse type), sans avis sur la candidature." },
+    accuse_auto:  { label: "Accusé de réception", humaine: false, couleur: "#94a3b8", desc: "Simple accusé de réception (robot ou réponse type), sans avis sur la candidature ; Ghosté après 30 jours sans réponse humaine." },
     en_attente:   { label: "En attente",         humaine: false, couleur: "#f59e0b", desc: "Pas de réponse, envoi de moins de 30 jours." },
-    ignoree:      { label: "Ignorée",            humaine: false, couleur: "#db2777", desc: "Aucune réponse 30 jours après l'envoi." },
+    ignoree:      { label: "Ghosté",             humaine: false, couleur: "#db2777", desc: "Aucune réponse humaine 30 jours après (accusé automatique compris)." },
     non_delivree: { label: "Non délivrée",       humaine: false, couleur: "#64748b", desc: "Le mail n'est jamais arrivé." },
   };
   const ISSUES_STOCKEES = ["positive", "refus", "redirection", "accuse_auto", "non_delivree"];
@@ -302,7 +303,7 @@
     return null;
   }
 
-  // Issue déduite des données existantes (sans la bascule En attente / Ignorée).
+  // Issue déduite des données existantes (sans la bascule En attente / Ghosté).
   // a = ligne appointments ; ctx.entretienApres = un entretien employeur a eu lieu après l'envoi.
   // Renvoie { issue, canal, regle } ou { issue: null } si personne n'a répondu.
   function deduireIssue(a, ctx) {
@@ -333,11 +334,15 @@
     return { issue: null, canal: null, regle: "aucune réponse trouvée" };
   }
 
-  // Issue finale : l'issue d'une réponse, sinon En attente (≤ 30 j) ou Ignorée (31ᵉ jour et après).
+  // Issue finale : l'issue d'une réponse, sinon En attente (≤ 30 j) ou Ghosté (31ᵉ jour et après).
+  // 1.42 : un accusé de réception automatique resté sans suite devient Ghosté au 31ᵉ jour (aucun humain n'a répondu).
   function issueCandidature(a, now, ctx) {
     const d = deduireIssue(a, ctx);
-    if (d.issue) return d;
     const jours = joursDepuis(a.scheduled_at || a.created_at, now);
+    if (d.issue === "accuse_auto" && jours > IGNOREE_JOURS) {
+      return { issue: "ignoree", canal: d.canal, regle: "accusé de réception automatique, aucune réponse humaine depuis " + jours + " jours" };
+    }
+    if (d.issue) return d;
     return jours > IGNOREE_JOURS
       ? { issue: "ignoree", canal: null, regle: "aucune réponse depuis " + jours + " jours" }
       : { issue: "en_attente", canal: null, regle: "aucune réponse, envoyée il y a " + jours + " jour(s)" };

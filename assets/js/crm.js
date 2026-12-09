@@ -335,10 +335,13 @@ async function crmLoad(userId, force = false) {
     const names = [a.jobs && a.jobs.company, ap && ap.jobs && ap.jobs.company, v && v.company_name].filter(Boolean);
     if (new Set(names.map(_crmNorm)).size === 1) a._linkedCompany = names[0];
   });
+  // 1.43 : les classements automatiques « Classé sans réponse après 31 jours » (ancienne règle) ne sont ni des réponses
+  // ni des refus ; l'état Ghosté est calculé par l'appli. Ignorés s'il en reste en base.
+  const auto = r => CRM_CLASSE_AUTO.test((r && r.notes) || "");
   const items = []
-    .concat(appts.map(_crmFromAppointment))
+    .concat(appts.filter(a => !auto(a)).map(_crmFromAppointment))
     .concat(tasks.filter(t => !_crmTacheRelance(t)).map(_crmFromTask))
-    .concat(lActions.map(_crmFromLegacyAction))
+    .concat(lActions.filter(a => !auto(a)).map(_crmFromLegacyAction))
     .concat(lApps.map(_crmFromLegacyApplication))
     .concat(lVisits.map(_crmFromLegacyVisit))
     .concat(lJournal.map(_crmFromLegacyJournal));
@@ -2508,8 +2511,8 @@ function _simpleDossierDe(it) {
 // quatre cartes repliables qui tiennent dans la fenêtre (défilement interne).
 // Les cartes datées suivent la période ; À faire et En cours montrent l'état courant.
 const TDB_MOBILE = "(max-width: 900px)";
-const TDB_CARTES = ["reponses", "afaire", "encours", "realisees"];
-const TDB_REPLIE_DEFAUT = { bureau: [], mobile: ["encours", "realisees"] };
+const TDB_CARTES = ["reponses", "afaire", "encours", "sansreponse", "realisees"];
+const TDB_REPLIE_DEFAUT = { bureau: [], mobile: ["encours", "sansreponse", "realisees"] };
 window._tdbReplie = null;            // { bureau: [...], mobile: [...] } — catégories repliées
 window._tdbPlageOuverte = false;
 
@@ -2580,7 +2583,10 @@ function _simpleRenderAujourdhui() {
 
   const todo = S.items.filter(i => i.bucket === "todo")
     .sort((a, b) => (a.date ? a.date.getTime() : 9e15) - (b.date ? b.date.getTime() : 9e15));
-  const enCours = S.dossiers.filter(d => _crmDossierReel(d) && d.vivant)
+  // 1.41 : un dossier dont la dernière démarche est restée sans réponse (plus de 30 jours, rien depuis) passe dans « Ghosté ».
+  const fantomes = crmDossiersSansReponse(S, now);
+  const SR = crmSansReponse(S.items, window._actPeriode, now, window._actPlage);
+  const enCours = S.dossiers.filter(d => _crmDossierReel(d) && d.vivant && !fantomes.has(d.key))
     .sort((a, b) => {
       const da = a.prochaine ? a.prochaine.date.getTime() : (a.dernier && a.dernier.date ? -a.dernier.date.getTime() : 9e15);
       const db = b.prochaine ? b.prochaine.date.getTime() : (b.dernier && b.dernier.date ? -b.dernier.date.getTime() : 9e15);
@@ -2656,6 +2662,30 @@ function _simpleRenderAujourdhui() {
   ];
   const cours = enCours.length ? _kdTrier("tdb-encours", enCours, TRI_COURS).slice(0, MAX).map(ligneCours).join("") + plus(enCours.length, "navigate('entreprises')") : aucune;
 
+  // Ghosté (1.41, renommée 1.42) : démarches restées sans aucune réponse humaine plus de 30 jours après (règle : crmSansReponseTout).
+  const ligneSR = r => {
+    const t = CRM_SR_TYPES[r.type] || CRM_SR_TYPES.relance;
+    const objet = r.type === "candidature" ? _simplePoste(r.it, r.it.company) : r.type === "relance" ? "" : _simpleTitreAccueil(r.it);
+    return ligne({
+      ouvrir: voir(r.it),
+      lead: `<span class="kd-li-type" title="${_crmEsc(t.label)}" aria-hidden="true">${t.emoji}</span>`,
+      titre: _crmIdentite(r.it.companyId, r.it.company || "Sans entreprise"),
+      sub: sub([_crmEsc(t.label), objet && objet !== "—" && _crmNorm(objet) !== _crmNorm(t.label) ? _crmEsc(objet) : "",
+        r.type === "candidature" && crmCandidatureHistorique(r.it) ? `<span class="kd-li-histo" title="Importée de l'ancien tableau Excel : la réponse n'y était pas suivie">historique</span>` : ""]),
+      side: quand(_crmJour(r.date)) + `<span class="kd-li-attente" title="Jours depuis la démarche">${r.jours} j</span>`,
+    });
+  };
+  const TRI_SR = [
+    { k: "entreprise", label: "Entreprise", val: r => r.it.company || "" },
+    { k: "demarche", label: "Démarche", val: r => (CRM_SR_TYPES[r.type] || {}).label || "" },
+    { k: "date", label: "Date", type: "date", cote: "side", val: r => r.date },
+    { k: "attente", label: "Attente", type: "nombre", cote: "side", val: r => r.jours },
+  ];
+  const srResume = SR.liste.length ? `<p class="kd-sr-resume">${[
+    SR.candidatures ? _crmPl(SR.candidatures, "candidature", "candidatures") + (SR.historiques ? ` (dont ${SR.historiques} ${SR.historiques > 1 ? "historiques" : "historique"})` : "") : "",
+    SR.autres ? _crmPl(SR.autres, "relance, message ou appel", "relances, messages ou appels") : ""].filter(Boolean).join(" · ")}</p>` : "";
+  const sansReponse = SR.liste.length ? srResume + _kdTrier("tdb-sansreponse", SR.liste, TRI_SR).map(ligneSR).join("") : aucune;
+
   // Actions réalisées : lots par jour et par type, dépliables.
   const typeDe = lot => CRM_ACT_TYPES[lot.type] || CRM_ACT_TYPES.echange;
   const detailDe = it => { const d = it.canal === "candidature" ? _simplePoste(it, it.company) : _crmActDetail(it); return d && d !== "—" ? d : ""; };
@@ -2697,6 +2727,7 @@ function _simpleRenderAujourdhui() {
     reponses: A.reponses.length ? _kdTriBarre("tdb-reponses", TRI_REP) : "",
     afaire: todo.length ? _kdTriBarre("tdb-afaire", TRI_TODO, true) : "",
     encours: enCours.length ? _kdTriBarre("tdb-encours", TRI_COURS) : "",
+    sansreponse: SR.liste.length ? _kdTriBarre("tdb-sansreponse", TRI_SR, true) : "",
     realisees: A.lots.length ? _kdTriBarre("tdb-realisees", TRI_FAIT, true) : "",
   };
 
@@ -2754,6 +2785,7 @@ function _simpleRenderAujourdhui() {
       <div class="kd-tdb-col">
         ${carte("reponses", "Réponses reçues", A.reponses.length, reponses)}
         ${carte("encours", "En cours", enCours.length, cours)}
+        ${carte("sansreponse", "Ghosté", SR.liste.length, sansReponse)}
       </div>
       <div class="kd-tdb-col">
         ${carte("afaire", "Actions à faire", todo.length, aFaire)}
@@ -2911,23 +2943,45 @@ function _crmCleJour(d) {
   return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
 }
 
+const CRM_ISSUES_HUMAINES = ["positive", "refus", "redirection"];
+// Classement automatique d'une ancienne règle ou de l'import Excel : jamais une réponse (1.43).
+const CRM_CLASSE_AUTO = /class[ée]e?s? sans r[ée]ponse/i;
+// Résumé de la réponse tiré des notes d'une candidature (sans les étiquettes d'import).
+function _crmResumeReponse(cand) {
+  const lignes = String((cand.raw && cand.raw.notes) || "").split(/\n+/)
+    .map(l => l.replace(/\[(src|gmail|ft)[^\]]*\]/gi, "").replace(/\s+/g, " ").trim()).filter(l => l && !/^via\s*:/i.test(l));
+  const rep = lignes.filter(l => /r[ée]ponse|refus|non retenue|cl[ôo]tur|formulaire|demand|redirig|postuler/i.test(l)).pop();
+  const t = (rep || lignes.pop() || "").replace(/^.*?(r[ée]ponse\s*:)/i, "$1");
+  return _crmResume(t || (_crmIssues()[cand.issue] || {}).label || "", 120);
+}
+
 // items : tous les items normalisés ; renvoie réponses, lots d'actions et compteurs.
 function crmActiviteRecente(items, periode = "semaine", now = new Date(), plage = null) {
   periode = _crmActPeriode(periode, plage);
   const { debut, fin } = _crmActBornes(periode, now, plage);
   const dans = d => d && d >= debut && d < fin;
 
-  const brutes = items.filter(it => _crmActEstReponse(it) && dans(it.date));
-  // Un e-mail indexé doublonne souvent l'échange saisi le même jour pour la même entreprise.
-  const saisies = new Set(brutes.filter(it => it.src !== "job-email").map(it => it.dossier + "|" + _crmCleJour(it.date)));
-  const reponses = brutes
-    .filter(it => it.src !== "job-email" || !saisies.has(it.dossier + "|" + _crmCleJour(it.date)))
-    .sort((a, b) => b.date - a.date)
-    .map(it => {
-      const cand = _crmActCandidature(items, it);
-      const suite = it.raw && it.raw.next_step ? _crmResume(it.raw.next_step, 90) : "";
-      return { it, date: it.date, cand, issue: _crmActIssue(it, cand), resume: _crmActResume(it), suite };
-    });
+  // 1.43 : « Réponses reçues » = une ligne par candidature à laquelle une personne a répondu (Positive, Refus explicite,
+  // Redirection), sur la même période que le Bilan (date d'envoi) : même total que les vraies réponses du Bilan.
+  // Le message de réponse (e-mail, appel reçu) du dossier, s'il existe, donne la date, le résumé et la suite.
+  // Un classement automatique (« Classé sans réponse après 31 jours ») n'est ni une réponse ni un refus : c'est Ghosté.
+  const reel = it => it.dossier && it.dossier !== CRM_SANS_DOSSIER;
+  const evts = items.filter(it => _crmActEstReponse(it) && it.date && !CRM_CLASSE_AUTO.test((it.raw && it.raw.notes) || ""));
+  const reponses = items
+    .filter(c => c.src === "appt" && c.canal === "candidature" && !c._copie && CRM_ISSUES_HUMAINES.includes(c.issue) && dans(c.date))
+    .map(cand => {
+      const j0 = new Date(cand.date); j0.setHours(0, 0, 0, 0);
+      const msgs = reel(cand) ? evts.filter(e => e.dossier === cand.dossier && e.date >= j0).sort((x, y) => y.date - x.date) : [];
+      const ev = msgs.find(e => e.src !== "job-email") || msgs[0] || null;
+      const it = ev || cand;
+      const issueAt = cand.raw && cand.raw.cand_issue_at ? _crmDate(cand.raw.cand_issue_at) : null;
+      const entretien = ["entretien", "embauche"].includes(cand.candStatut) || /entretien/.test(cand.issueRegle || "")
+        || msgs.some(e => e.raw && e.raw.category === "convocation");
+      const issue = cand.issue === "refus" ? "refus" : cand.issue === "positive" && entretien ? "entretien" : "reponse";
+      const suite = ev && ev.raw && ev.raw.next_step ? _crmResume(ev.raw.next_step, 90) : "";
+      return { it, date: ev ? ev.date : (issueAt || cand.date), cand, issue, resume: ev ? _crmActResume(ev) : _crmResumeReponse(cand), suite };
+    })
+    .sort((x, y) => y.date - x.date);
 
   const parCle = new Map();
   items.forEach(it => {
@@ -3418,7 +3472,7 @@ async function reglagesSauvegarde() {
 // ----------------------------------------------------------------
 // Une seule issue par candidature (grille validée par Alain, logique dans campagne.js) :
 //   une personne a répondu → Positive · Refus explicite · Redirection
-//   pas de vraie réponse   → Accusé de réception (robot ou réponse type) · En attente · Ignorée (31ᵉ jour) · Non délivrée
+//   pas de vraie réponse   → Accusé de réception (robot ou réponse type) · En attente · Ghosté (31ᵉ jour, accusé compris) · Non délivrée
 // Avant la migration 1.36, l'issue est déduite des données existantes (statut, notes, entretiens).
 // ================================================================
 
@@ -3428,7 +3482,7 @@ const CRM_ISSUES_SECOURS = {
   redirection: { label: "Redirection", humaine: true, couleur: "#2563eb", desc: "" },
   accuse_auto: { label: "Accusé de réception", humaine: false, couleur: "#94a3b8", desc: "" },
   en_attente: { label: "En attente", humaine: false, couleur: "#f59e0b", desc: "" },
-  ignoree: { label: "Ignorée", humaine: false, couleur: "#db2777", desc: "" },
+  ignoree: { label: "Ghosté", humaine: false, couleur: "#db2777", desc: "" },
   non_delivree: { label: "Non délivrée", humaine: false, couleur: "#64748b", desc: "" },
 };
 function _crmCampagne() { return typeof Campagne !== "undefined" ? Campagne : null; }
@@ -3588,6 +3642,12 @@ function crmBilan(items, periode = "semaine", now = new Date(), plage = null, te
     "perso-demarches": persoCands.concat(echanges), "perso-entretiens": persoRdv, "perso-emplois": persoCands.filter(embauche),
   };
   ["positive", "refus", "redirection", "accuse_auto", "en_attente", "ignoree", "non_delivree"].forEach(k => { listes[k] = cands.filter(c => (c.issue || "en_attente") === k); });
+  // 1.42 : « Ghosté » = toutes les démarches sans réponse humaine après 30 jours (candidatures, relances, messages, appels),
+  // la même liste que la carte du tableau de bord ; le décompte des candidatures (taux) reste sur les seules candidatures.
+  const ghostes = crmSansReponse(items, periode, now, plage);
+  listes.ignoree = ghostes.liste.map(r => r.it);
+  listes["ignoree-candidatures"] = cands.filter(c => c.issue === "ignoree");
+  const ghoste = { total: ghostes.liste.length, candidatures: ghostes.candidatures, historiques: ghostes.historiques, autres: ghostes.autres };
 
   const franceTravail = {
     conseiller: ft.conseiller.length, atelier: ft.atelier.length, formation: ft.formation.length, impose: ftImpose.length,
@@ -3600,7 +3660,7 @@ function crmBilan(items, periode = "semaine", now = new Date(), plage = null, te
   };
   const minutesWeb = somme(web), minutesProjets = somme(projets);
   return {
-    periode, debut, fin, cands, decompte: D, franceTravail, listes,
+    periode, debut, fin, cands, decompte: D, franceTravail, listes, ghoste,
     efforts: { candidatures: cands.length, entreprises: entreprises.length, echanges: echanges.length,
                rdv: rdv.length, ft: { conseiller: ft.conseiller.length, atelier: ft.atelier.length, formation: ft.formation.length, total: ftTout.length },
                heures: Math.round(minutesDemarches / 60), demarches: demarches.length },
@@ -3614,6 +3674,134 @@ function crmBilan(items, periode = "semaine", now = new Date(), plage = null, te
 // Candidature importée de l'ancien tableau Excel (note « [src:excel_…] ») : la réponse n'y était pas suivie.
 function crmCandidatureHistorique(it) {
   return !!(it && it.src === "appt" && /\[src:excel_/.test((it.raw && it.raw.notes) || ""));
+}
+
+// ================================================================
+// GHOSTÉ (1.41 « Sans réponse », renommée en 1.42) — « on me ghoste »
+// ----------------------------------------------------------------
+// Démarches d'Alain qui attendaient une réponse et n'en ont reçu aucune, plus de 30 jours après :
+//   • candidatures dont l'issue est « Ghosté » (même règle et même total que le Bilan ; depuis la 1.42 un accusé
+//     automatique resté sans suite 30 jours devient lui aussi Ghosté) ;
+//   • relances, e-mails, SMS, lettres envoyés et appels restés sans retour (message laissé, répondeur…), rattachés à une
+//     entreprise, sans réponse humaine ensuite dans le dossier (e-mail ou appel reçu, entretien, candidature avec réponse).
+//     Sans entreprise, impossible de vérifier qu'aucune réponse n'a suivi : la démarche n'est pas comptée.
+// Exclus : ce qui n'attend pas de réponse (France Travail et démarches administratives, recherches web,
+// offres trouvées, CV déposés, tâches internes) et les échanges en face à face (visite, salon, rendez-vous : on m'a répondu).
+// La démarche compte à la date où Alain l'a faite ; à 30 jours ou moins elle reste dans En cours.
+// ================================================================
+const CRM_SR_TYPES = {
+  candidature: { emoji: "📨", label: "Candidature" },
+  relance:     { emoji: "🔁", label: "Relance" },
+  email:       { emoji: "✉️", label: "E-mail" },
+  sms:         { emoji: "💬", label: "SMS" },
+  lettre:      { emoji: "📮", label: "Lettre" },
+  appel:       { emoji: "📞", label: "Appel sans retour" },
+};
+const CRM_SR_ENTRANT = /reception d|\brecu\b|\breçu\b|m'a (re)?(rappel|appel|repondu|laisse|ecrit|recu|demande)|m’a (re)?(rappel|appel|repondu|laisse|ecrit|recu|demande)|a pris la peine|retour (de|par|employeur)|entretien (effectue|passe)/;
+const CRM_SR_SANS_RETOUR = /messagerie|repondeur|message laisse|laisse un message|pas de reponse|sans reponse|injoignable|ne repond pas|transmet|doit me rappeler|me rappellera/;
+
+function _crmSrJours() { const C = _crmCampagne(); return (C && C.IGNOREE_JOURS) || 30; }
+function _crmSrAge(d, now) {
+  const C = _crmCampagne();
+  if (C) return C.joursDepuis(d, now);
+  const a = new Date(d), b = new Date(now); a.setHours(0, 0, 0, 0); b.setHours(0, 0, 0, 0);
+  return Math.round((b - a) / 86400000);
+}
+
+// Type d'une démarche qui attend une réponse (hors candidature), sinon null.
+function crmSrType(it) {
+  if (!it || it._copie || it.bucket !== "done" || ["cancelled", "rescheduled"].includes(it.statut)) return null;
+  if (!["appt", "task", "legacy-action"].includes(it.src) || it.canal === "candidature") return null;
+  if (crmClasseFT(it) || /france travail|pole emploi|carriere formation conseil|greta/.test(_crmNorm(it.company))) return null;
+  const titre = _crmNorm(it.titre), texte = _crmNorm((it.titre || "") + " " + ((it.raw && it.raw.notes) || "") + " " + (it.resume || ""));
+  if (/\[demarche:recherche\]|offre trouvee|cv depose|^recherche/.test(texte)) return null;
+  if (CRM_SR_ENTRANT.test(texte) || it.canal === "email_recu" || it.canal === "appel_entrant") return null;
+  if (["visite_terrain", "salon", "entretien"].includes(it.canal)) return null;
+  if ((it.src === "task" && it.raw && it.raw.task_type === "relance") || (it.src === "legacy-action" && it.raw && it.raw.action_type === "followup")
+      || /^\W*relanc/.test(titre)) return "relance";
+  if (/\bsms\b/.test(texte)) return "sms";
+  if (it.canal === "email_envoye") return "email";
+  if (/lettre (adressee|envoyee|deposee)|courrier (envoye|depose)/.test(texte)) return "lettre";
+  if ((it.canal === "appel_sortant" || /\bappel\b/.test(titre)) && CRM_SR_SANS_RETOUR.test(texte)) return "appel";
+  return null;
+}
+
+// Une personne de l'entreprise a répondu dans ce dossier à partir de ce jour (ou une candidature du dossier a eu une vraie réponse).
+function _crmSrRepondu(it, voisins) {
+  if (it.resultat === "positif" || it.resultat === "negatif") return true;
+  const jour = new Date(_crmActDate(it) || it.date); jour.setHours(0, 0, 0, 0);
+  return voisins.some(x => x !== it && !x._copie && x.statut !== "cancelled" && (
+    (x.src === "appt" && x.canal === "candidature" && ["positive", "refus", "redirection"].includes(x.issue))
+    || (x.date && x.date >= jour && (_crmActEstReponse(x) || x.canal === "email_recu" || x.canal === "appel_entrant" || _crmEstEntretienEmployeur(x)
+        || CRM_SR_ENTRANT.test(_crmNorm((x.titre || "") + " " + ((x.raw && x.raw.notes) || "")))))));
+}
+
+// Toutes les démarches sans réponse, toutes périodes (chaque élément : { it, type, date, jours }).
+function crmSansReponseTout(items, now = new Date()) {
+  const seuil = _crmSrJours();
+  const reel = it => it.dossier && it.dossier !== CRM_SANS_DOSSIER;
+  const parDossier = new Map();
+  items.forEach(it => { if (reel(it)) { if (!parDossier.has(it.dossier)) parDossier.set(it.dossier, []); parDossier.get(it.dossier).push(it); } });
+  const out = [];
+  items.forEach(it => {
+    if (it._copie || !it.date) return;
+    if (it.src === "appt" && it.canal === "candidature") {
+      if (it.issue === "ignoree") out.push({ it, type: "candidature", date: it.date, jours: _crmSrAge(it.date, now) });
+      return;
+    }
+    const type = reel(it) ? crmSrType(it) : null;
+    if (!type) return;
+    const d = _crmActDate(it) || it.date, jours = _crmSrAge(d, now);
+    if (jours <= seuil) return;
+    out.push({ it, type, date: d, jours, repondu: _crmSrRepondu(it, parDossier.get(it.dossier) || []) });
+  });
+  // Même note, même jour (démarche saisie deux fois, parfois sous deux noms d'entreprise) : une réponse vaut pour toutes.
+  const cles = r => r.type === "candidature" ? [] : [r.it.titre, r.it.raw && r.it.raw.notes]
+    .map(t => _crmNorm(t).replace(/s+/g, " ").slice(0, 50)).filter(t => t.length > 20).map(t => _crmCleJour(r.date) + "|" + t);
+  const reponduNote = new Set([].concat(...out.filter(r => r.repondu).map(cles)));
+  for (let i = out.length - 1; i >= 0; i--) {
+    const r = out[i];
+    if (r.type !== "candidature" && (r.repondu || cles(r).some(k => reponduNote.has(k)))) out.splice(i, 1);
+  }
+  // Une démarche une seule fois (même dossier, jour, canal et objet).
+  const garde = new Set(_crmUneParDemarche(out.filter(r => r.type !== "candidature").map(r => r.it)));
+  return out.filter(r => r.type === "candidature" || garde.has(r.it)).sort((a, b) => b.date - a.date);
+}
+
+// Ghosté sur une période (même bornes que le tableau de bord et le Bilan).
+function crmSansReponse(items, periode = "semaine", now = new Date(), plage = null) {
+  periode = _crmActPeriode(periode, plage);
+  const { debut, fin } = _crmActBornes(periode, now, plage);
+  const liste = crmSansReponseTout(items, now).filter(r => r.date >= debut && r.date < fin);
+  const cands = liste.filter(r => r.type === "candidature");
+  return { periode, debut, fin, liste, candidatures: cands.length,
+           historiques: cands.filter(r => crmCandidatureHistorique(r.it)).length, autres: liste.length - cands.length };
+}
+
+// Dossiers « fantômes » : leur dernière démarche attend toujours (plus de 30 jours) et rien n'a suivi —
+// ni réponse, ni rencontre, ni nouvelle démarche, ni action prévue. Ils quittent En cours (comptés dans Ghosté).
+function crmDossiersSansReponse(S, now = new Date()) {
+  const fantomes = new Set();
+  if (!S) return fantomes;
+  const parDossier = new Map();
+  crmSansReponseTout(S.items, now).forEach(r => {
+    const k = r.it.dossier;
+    if (k && k !== CRM_SANS_DOSSIER && (!parDossier.has(k) || parDossier.get(k) < r.date)) parDossier.set(k, r.date);
+  });
+  const seuil = _crmSrJours();
+  parDossier.forEach((dernier, k) => {
+    const d = S.dossierByKey.get(k);
+    if (!d || d.nbTodo > 0) return;
+    const jour = new Date(dernier); jour.setHours(0, 0, 0, 0); jour.setDate(jour.getDate() + 1);
+    const suite = (d.items || []).some(x => !x._copie && x.date && x.statut !== "cancelled" && (_crmActDate(x) || x.date) >= jour && (
+      _crmActEstReponse(x) || x.canal === "email_recu" || x.canal === "appel_entrant" || _crmEstEntretienEmployeur(x)
+      || CRM_SR_ENTRANT.test(_crmNorm((x.titre || "") + " " + ((x.raw && x.raw.notes) || "")))
+      || ["visite_terrain", "salon", "entretien"].includes(x.canal)
+      || (x.src === "appt" && x.canal === "candidature" && x.issue !== "ignoree")
+      || (crmSrType(x) && _crmSrAge(_crmActDate(x) || x.date, now) <= seuil)));
+    if (!suite) fantomes.add(k);
+  });
+  return fantomes;
 }
 
 // Ce qui compte comme une démarche dans le ratio (infobulle du Bilan).
@@ -3769,7 +3957,10 @@ function _simpleRenderBilan() {
 
   // Un chiffre = un bouton vers sa liste ; inactif quand la liste est vide.
   const tuile = (valeur, texte, cle) => `<button type="button" class="kd-bl-tuile" onclick="bilanVoirListe('${cle}')"${n(cle) ? "" : " disabled"}><b>${valeur}</b><span>${texte}</span></button>`;
-  const carte = k => `<button type="button" class="kd-bl-case${k === "refus" ? " kd-bl-refus" : ""}" onclick="bilanVoir('${k}')"${n(k) ? "" : " disabled"}${I[k].desc ? ` title="${_crmEsc(I[k].desc)}"` : ""}>
+  // 1.42 : la case Ghosté compte toutes les démarches ghostées (comme le tableau de bord) ; détail et historiques en info-bulle.
+  const G = B.ghoste || { total: 0, candidatures: 0, historiques: 0, autres: 0 };
+  const titreCase = k => k !== "ignoree" ? I[k].desc : [I[k].desc, _crmPl(G.candidatures, "candidature", "candidatures") + (G.historiques ? " (dont " + G.historiques + (G.historiques > 1 ? " historiques)" : " historique)") : ""), G.autres ? _crmPl(G.autres, "relance, message ou appel", "relances, messages ou appels") : ""].filter(Boolean).join(" · ");
+  const carte = k => `<button type="button" class="kd-bl-case${k === "refus" ? " kd-bl-refus" : ""}" onclick="bilanVoir('${k}')"${n(k) ? "" : " disabled"}${titreCase(k) ? ` title="${_crmEsc(titreCase(k))}"` : ""}>
       <span class="kd-bl-case-n">${n(k)}</span><span class="kd-bl-case-t">${_crmEsc(I[k].label)}</span></button>`;
   const ligne = (valeur, texte, cle, cls) => `<li${cls ? ` class="${cls}"` : ""}><button type="button" class="kd-bl-lien" onclick="bilanVoirListe('${cle}')"${n(cle) ? "" : " disabled"}><b>${valeur}</b><span>${texte}</span></button></li>`;
   const lien = (texte, cle) => n(cle) ? `<button type="button" class="kd-bl-lien-txt" onclick="bilanVoirListe('${cle}')">${_crmEsc(texte)}</button>` : _crmEsc(texte);
