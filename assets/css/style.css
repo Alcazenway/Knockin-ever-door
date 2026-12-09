@@ -3686,3 +3686,132 @@ body:has(#modal-overlay.show) .kd-add-menu, body:has(#crm-panel.open) .kd-add-me
   .kd-act-bloc .kd-table-commune td.kd-vide { display: none; }
   .kd-table-act td:first-child .kd-table-open, .kd-table-act td:nth-child(2) .kd-table-open, .kd-lot .kd-table td:first-child { min-width: 0; width: auto; }
 }
+
+/* ── 1.35.0 : tableau de bord qui tient dans la fenêtre ── */
+/* La page ne défile pas : seules les catégories défilent à l'intérieur. */
+#app:has(.kd-tdb) { height: 100vh; height: 100dvh; min-height: 0; overflow: hidden; }
+#main-content:has(.kd-tdb) { height: 100vh; height: 100dvh; overflow: hidden; display: flex; flex-direction: column;
+  padding-top: 1.25rem; padding-bottom: 1.25rem; background: #F4F6F9; }
+#main-content:has(.kd-tdb) > .page-header { flex: none; margin-bottom: .9rem; padding-right: 3.2rem; flex-wrap: nowrap; }
+#main-content:has(.kd-tdb) > .page-header h1 { font-size: 1.45rem; letter-spacing: -.01em; white-space: nowrap; }
+#main-content:has(.kd-tdb) #simple-root { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.kd-tdb-tete { flex: none; position: relative; margin-bottom: 1rem; }
+.kd-periodes { display: flex; flex-wrap: wrap; gap: .4rem; }
+.kd-periodes .crm-pill { min-height: 36px; padding: .35rem .85rem; white-space: nowrap; font-size: .84rem; }
+.kd-minis { display: flex; gap: .4rem; flex-wrap: nowrap; }
+.kd-mini { display: inline-flex; align-items: baseline; gap: .3rem; min-height: 34px; padding: .3rem .75rem; border: 1px solid #E4E7EC; border-radius: 999px;
+  background: #fff; color: #526174; font: inherit; font-size: .8rem; cursor: pointer; white-space: nowrap; }
+.kd-mini b { color: var(--text); font-size: .95rem; }
+.kd-mini:hover, .kd-mini:focus-visible { border-color: var(--primary); }
+
+/* Grille : deux colonnes ; une carte repliée laisse la place à sa voisine de colonne. */
+.kd-tdb { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; }
+.kd-tdb-col { display: flex; flex-direction: column; gap: 1.25rem; min-height: 0; }
+.kd-carte { display: flex; flex-direction: column; min-height: 0; background: #fff; border: 1px solid #E7EAF0; border-radius: 16px;
+  box-shadow: 0 1px 2px rgba(16,24,40,.04), 0 6px 16px -6px rgba(16,24,40,.08); overflow: hidden; }
+.kd-carte.ouverte { flex: 1 1 0; }
+.kd-carte.repliee { flex: none; }
+.kd-carte-reponses  { --kd-accent: #16A34A; --kd-teinte: #ECFDF3; }
+.kd-carte-afaire    { --kd-accent: #2563EB; --kd-teinte: #EFF4FF; }
+.kd-carte-encours   { --kd-accent: #D97706; --kd-teinte: #FFF7ED; }
+.kd-carte-realisees { --kd-accent: #7C3AED; --kd-teinte: #F5F3FF; }
+.kd-carte-tete { margin: 0; flex: none; font-size: 1rem; }
+.kd-carte-tete button { display: flex; align-items: center; gap: .6rem; width: 100%; min-height: 52px; padding: .8rem 1.1rem; border: 0;
+  background: #fff; color: var(--text); font: inherit; font-weight: 650; text-align: left; cursor: pointer; }
+.kd-carte.ouverte .kd-carte-tete button { border-bottom: 1px solid #EEF0F4; }
+.kd-carte-tete button:hover { background: #FAFBFC; }
+.kd-carte-tete button:focus-visible { outline: 3px solid var(--primary); outline-offset: -3px; border-radius: 16px 16px 0 0; }
+.kd-carte-point { width: .55rem; height: .55rem; border-radius: 50%; background: var(--kd-accent); box-shadow: 0 0 0 4px var(--kd-teinte); flex: none; }
+.kd-carte-titre { flex: none; }
+.kd-carte-n { min-width: 1.6rem; padding: .05rem .5rem; border-radius: 999px; background: var(--kd-teinte); color: var(--kd-accent); font-size: .78rem; font-weight: 700; text-align: center; }
+.kd-chevron { margin-left: auto; width: .55rem; height: .55rem; border-right: 2px solid #98A2B3; border-bottom: 2px solid #98A2B3; transform: rotate(45deg) translate(-2px, -2px); transition: transform .15s; }
+.kd-carte.repliee .kd-chevron { transform: rotate(-45deg); }
+.kd-carte-corps { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: .35rem .5rem .5rem;
+  scrollbar-width: thin; scrollbar-color: #D0D5DD transparent; }
+.kd-carte-corps[hidden] { display: none; }
+.kd-carte-corps::-webkit-scrollbar { width: 8px; }
+.kd-carte-corps::-webkit-scrollbar-thumb { background: #D0D5DD; border-radius: 8px; }
+.kd-carte .kd-act-aucune { padding: 1rem .6rem; color: #667085; font-size: .9rem; }
+
+/* Lignes : nom en gras, détail discret, date et statut à droite. */
+.kd-li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .2rem 1rem; padding: .7rem .65rem;
+  border-radius: 10px; cursor: pointer; font-size: .88rem; }
+.kd-li:has(> .kd-li-lead) { grid-template-columns: auto minmax(0, 1fr) auto; }
+.kd-li + .kd-li, .kd-lot + .kd-li, .kd-li + .kd-lot, .kd-lot + .kd-lot { border-top: 1px solid #F0F2F5; }
+.kd-li:hover { background: #F8FAFC; }
+.kd-li-lead { display: flex; align-items: center; justify-content: center; min-width: 2.25rem; }
+.kd-li-main { min-width: 0; }
+.kd-li-nom { display: block; max-width: 100%; padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.kd-li-nom .kd-identity { min-width: 0; }
+.kd-li-nom strong, .kd-li-nom .kd-identity > strong, strong.kd-li-nom { font-weight: 650; }
+.kd-li-sub { margin-top: .15rem; color: #667085; font-size: .82rem; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.kd-li-suite { color: #344054; }
+.kd-li-side { display: flex; flex-direction: column; align-items: flex-end; gap: .3rem; text-align: right; }
+.kd-li-date { color: #667085; font-size: .8rem; white-space: nowrap; }
+.kd-li-date.kd-rouge { color: #B42318; font-weight: 600; }
+.kd-li-type { display: inline-flex; align-items: center; justify-content: center; width: 2rem; height: 2rem; border-radius: 50%; background: var(--kd-teinte); font-size: .95rem; }
+.kd-li .kd-check:not(.vide) { min-width: 40px; min-height: 40px; }
+.kd-lot > summary { list-style: none; }
+.kd-lot > summary::-webkit-details-marker { display: none; }
+.kd-lot-chevron { width: .45rem; height: .45rem; border-right: 2px solid #98A2B3; border-bottom: 2px solid #98A2B3; transform: rotate(-45deg); margin-right: .2rem; }
+.kd-lot[open] .kd-lot-chevron { transform: rotate(45deg); }
+.kd-lot[open] > summary { background: #F8FAFC; }
+.kd-lot-corps { margin: .1rem 0 .4rem 2.9rem; border-left: 2px solid var(--kd-teinte); }
+.kd-li-enfant { padding: .5rem .65rem; border-radius: 0 10px 10px 0; }
+.kd-carte .kd-plus-table { border-top: 1px solid #F0F2F5; color: #667085; }
+
+/* Choisir date : deux calendriers (Du / Au). */
+.kd-plage-fond { position: fixed; inset: 0; z-index: 240; background: transparent; }
+.kd-plage { position: absolute; top: calc(100% + .5rem); left: 0; z-index: 250; display: grid; gap: .9rem; padding: 1rem; background: #fff;
+  border: 1px solid #E4E7EC; border-radius: 14px; box-shadow: 0 16px 40px rgba(16,24,40,.18); }
+.kd-plage-champs { display: flex; align-items: flex-end; gap: .6rem; }
+.kd-plage label { display: grid; gap: .3rem; font-size: .8rem; font-weight: 600; color: #475467; }
+.kd-plage input[type=date] { min-height: 44px; padding: .4rem .6rem; border: 1px solid #D0D5DD; border-radius: 10px; font: inherit; font-size: 1rem; color: var(--text); background: #fff; }
+.kd-plage input[aria-invalid=true] { border-color: #D92D20; }
+.kd-plage-fleche { padding-bottom: .7rem; color: #98A2B3; }
+.kd-plage-btns { display: flex; justify-content: flex-end; gap: .5rem; }
+.kd-plage-btns .btn { min-height: 44px; }
+
+/* Tablette et mobile : catégories empilées ; les ouvertes se partagent la place restante. */
+@media (max-width: 900px) {
+  .kd-tdb { display: flex; flex-direction: column; gap: .75rem; }
+  .kd-tdb-col { display: contents; }
+  .kd-carte-reponses { order: 1; } .kd-carte-afaire { order: 2; } .kd-carte-encours { order: 3; } .kd-carte-realisees { order: 4; }
+  .kd-carte.ouverte { min-height: 7.5rem; }
+}
+@media (max-width: 768px) {
+  #main-content:has(.kd-tdb) { padding: .75rem 1rem 1rem; }
+  /* Titre sur la ligne du menu ☰ et du bouton ＋ */
+  #main-content:has(.kd-tdb) > .page-header { flex-direction: column; align-items: stretch; gap: .55rem; margin-bottom: .6rem; padding: 0; }
+  #main-content:has(.kd-tdb) > .page-header > div:first-child { min-height: 2.6rem; display: flex; align-items: center; padding: 0 3rem 0 3.1rem; }
+  #main-content:has(.kd-tdb) > .page-header h1 { font-size: 1.15rem; overflow: hidden; text-overflow: ellipsis; }
+  #main-content:has(.kd-tdb) #hamburger, body:has(.kd-tdb) #hamburger { top: .75rem; }
+  .kd-minis { overflow-x: auto; scrollbar-width: none; gap: .3rem; }
+  .kd-minis::-webkit-scrollbar, .kd-periodes::-webkit-scrollbar { display: none; }
+  .kd-mini { min-height: 32px; padding: .2rem .55rem; font-size: .74rem; gap: .2rem; }
+  .kd-mini b { font-size: .85rem; }
+  .kd-tdb-tete { margin: 0 -1rem .75rem; }
+  .kd-periodes { flex-wrap: nowrap; overflow-x: auto; padding: 0 1rem; scrollbar-width: none; scroll-padding: 0 1rem;
+    -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 .8rem, #000 calc(100% - 1.6rem), transparent); mask-image: linear-gradient(90deg, transparent 0, #000 .8rem, #000 calc(100% - 1.6rem), transparent); }
+  .kd-periodes .crm-pill { flex: none; min-height: 38px; }
+  .kd-carte { border-radius: 14px; }
+  .kd-carte-tete button { min-height: 48px; padding: .7rem .95rem; }
+  .kd-carte-corps { padding: .25rem .35rem .4rem; }
+  .kd-li { padding: .65rem .55rem; gap: .15rem .7rem; }
+  .kd-li-lead { min-width: 2rem; }
+  .kd-lot-corps { margin-left: 1.4rem; }
+  /* Choisir date : feuille en bas de l'écran, à portée de pouce */
+  .kd-plage-fond { background: rgba(15,23,42,.35); }
+  .kd-plage { position: fixed; left: 0; right: 0; bottom: 0; top: auto; border-radius: 18px 18px 0 0; padding: 1.1rem 1rem calc(1rem + env(safe-area-inset-bottom)); }
+  .kd-plage-champs { display: grid; grid-template-columns: 1fr; }
+  .kd-plage-fleche { display: none; }
+  .kd-plage input[type=date] { width: 100%; min-height: 48px; }
+  .kd-plage-btns .btn { flex: 1; min-height: 48px; }
+}
+/* Fenêtre très basse : retour au défilement normal plutôt que des cartes écrasées. */
+@media (max-height: 560px) {
+  #app:has(.kd-tdb), #main-content:has(.kd-tdb) { height: auto; overflow: visible; }
+  #main-content:has(.kd-tdb) #simple-root, .kd-tdb { flex: none; }
+  .kd-carte.ouverte { flex: none; }
+  .kd-carte-corps { max-height: 60vh; }
+}
