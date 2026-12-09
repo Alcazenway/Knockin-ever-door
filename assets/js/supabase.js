@@ -1093,6 +1093,16 @@ async function crmGetLegacyJournal(userId) {
     .range(from, to));
 }
 
+// 1.40 : temps estimés (projets, recherche sur le web), totaux par jour écrits par scripts/temps_travail.mjs.
+async function crmGetTempsEstime(userId) {
+  return crmFetchAll((from, to) => getSupabase()
+    .from("temps_estime")
+    .select("jour, categorie, cle, groupe, minutes, sessions, estime")
+    .eq("user_id", userId)
+    .order("jour", { ascending: false })
+    .range(from, to));
+}
+
 // Fusionne deux fiches entreprise : tout ce qui pointe vers `sourceId` est
 // réaffecté à `targetId`, puis la fiche source est supprimée.
 // Les 4 tables qui référencent companies : contacts, appointments, tasks, job_offers.

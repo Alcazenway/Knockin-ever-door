@@ -3,7 +3,7 @@
 // ============================================================
 // Une vue = une adresse : #page[/sous-vue][?filtres][&fiche=<dossier>]
 //   #bilan                      Bilan
-//   #bilan/ignoree              Candidatures filtrées sur une case du Bilan (« Bilan › Ignorées »)
+//   #bilan/ignoree              Liste derrière un chiffre du Bilan, même période (« Bilan › Ignorée »)
 //   #candidatures?statut=refus&q=sete
 //   #entreprises?filtre=all&fiche=c%3A<id>   fiche ouverte par-dessus la liste
 // Le bouton Retour du navigateur et le geste Retour d'Android remontent ces vues ;
@@ -63,7 +63,14 @@ function navParent(r) {
   return { page: "aujourdhui", sous: "", params: {}, fiche: "" };
 }
 
+// 1.40 : toute sous-vue du Bilan (#bilan/<clé>) est la liste derrière un chiffre, sur la période du Bilan
+// (#bilan/ignoree, #bilan/ft-conseiller, #bilan/temps-web…) ; plus de renvoi vers la page Candidatures.
+function navEstListeBilan(sous) { return !!String(sous || ""); }
+function _navEstCandBilan(r) { return r.page === "bilan" && !!r.sous && !navEstListeBilan(r.sous); }
+
 function _navLibelleIssue(k) {
+  if (typeof crmBilanLibelle === "function" && crmBilanLibelle(k)) return crmBilanLibelle(k);
+  if (typeof CRM_FT_LISTES !== "undefined" && CRM_FT_LISTES[k]) return CRM_FT_LISTES[k];
   const I = typeof _crmIssues === "function" ? _crmIssues() : {};
   const m = I && I[k];
   return m ? m.label : k;
@@ -86,7 +93,8 @@ function navFil(r) {
 // Pose l'état des listes d'après l'adresse (les filtres viennent de l'adresse, pas de la mémoire).
 function navAppliquer(r) {
   if (typeof window === "undefined") return;
-  if (r.page === "candidatures" || (r.page === "bilan" && r.sous)) {
+  window._bilanListe = r.page === "bilan" && navEstListeBilan(r.sous) ? r.sous : "";
+  if (r.page === "candidatures" || _navEstCandBilan(r)) {
     window._candIssue  = r.page === "bilan" ? r.sous : (r.params.issue || "");
     window._candFiltre = r.params.statut || "all";
     window._candQuery  = r.params.q || "";
@@ -100,7 +108,7 @@ function navAppliquer(r) {
 // Adresse correspondant à l'état courant d'une liste (appelée quand un filtre change).
 function navDepuisEtat(r) {
   const n = { page: r.page, sous: r.sous, params: {}, fiche: r.fiche };
-  if (r.page === "candidatures" || (r.page === "bilan" && r.sous)) {
+  if (r.page === "candidatures" || _navEstCandBilan(r)) {
     if (r.page === "bilan" && window._candIssue !== r.sous) { n.page = "candidatures"; n.sous = ""; }
     if (n.page === "candidatures" && window._candIssue) n.params.issue = window._candIssue;
     if (window._candFiltre && window._candFiltre !== "all") n.params.statut = window._candFiltre;
@@ -158,7 +166,7 @@ async function navAfficher(r, defil) {
   window._navRoute = r;
   if (typeof crmCloseDossier === "function" && document.getElementById("crm-panel")?.classList.contains("open")) crmCloseDossier();
   navAppliquer(r);
-  const ecran = r.page === "bilan" && r.sous ? "candidatures" : r.page;
+  const ecran = _navEstCandBilan(r) ? "candidatures" : r.page;
   currentPage = ecran;
   await renderPage(ecran);
   if (window._navRoute !== r) return;      // une autre navigation est passée entre-temps
@@ -263,4 +271,4 @@ if (typeof window !== "undefined" && window.addEventListener) window.addEventLis
   navAfficher(r, ev.state && ev.state.defil);
 });
 
-if (typeof module !== "undefined") module.exports = { navAnalyser, navAdresse, navMemeVue, navEstRacine, navParent, navFil, navDepuisEtat };
+if (typeof module !== "undefined") module.exports = { navAnalyser, navAdresse, navMemeVue, navEstRacine, navParent, navFil, navDepuisEtat, navEstListeBilan };

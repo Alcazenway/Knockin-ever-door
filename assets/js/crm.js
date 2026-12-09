@@ -315,7 +315,7 @@ function _crmEmailItems(rows, companies, contacts, visits) {
 async function crmLoad(userId, force = false) {
   if (window._crm && window._crm.userId === userId && !force) return window._crm;
 
-  const [companies, contacts, appts, tasks, lActions, lApps, lVisits, lJournal] = await Promise.all([
+  const [companies, contacts, appts, tasks, lActions, lApps, lVisits, lJournal, temps] = await Promise.all([
     getCompanies(userId).catch(() => []),
     getContacts(userId).catch(() => []),
     crmGetAppointments(userId).catch(() => []),
@@ -324,6 +324,7 @@ async function crmLoad(userId, force = false) {
     crmGetLegacyApplications(userId).catch(() => []),
     crmGetLegacyVisits(userId).catch(() => []),
     crmGetLegacyJournal(userId).catch(() => []),
+    (typeof crmGetTempsEstime === "function" ? crmGetTempsEstime(userId) : Promise.resolve([])).catch(() => []),
   ]);
 
   // Résolution des liens existants uniquement, sans écriture ni jointure hors compte.
@@ -343,7 +344,7 @@ async function crmLoad(userId, force = false) {
     .concat(lJournal.map(_crmFromLegacyJournal));
 
   window._crm = {
-    userId, companies, contacts, items,
+    userId, companies, contacts, items, temps,
     loadedAt: new Date(),
     dossiers: [], dossierByKey: new Map(), itemById: new Map(),
   };
@@ -3435,6 +3436,7 @@ function _crmIssues() { const C = _crmCampagne(); return (C && C.ISSUES) || CRM_
 
 // Rendez-vous, ateliers et formations France Travail (démarches administratives exclues).
 // Renvoie "conseiller" | "atelier" | "formation" | null.
+const CRM_FT_COURRIER = /^rdv (entre|services)|^synthese|^invitation/;
 function crmClasseFT(it) {
   if (!it || it.src !== "appt" || it.canal === "candidature") return null;
   const qui = _crmNorm(it.company || "");
@@ -3443,6 +3445,8 @@ function crmClasseFT(it) {
   if (!estFT) return null;
   const t = _crmNorm(it.titre || "");
   if (/releve de situation|\bare\b|droits?|\bcff\b|\brff\b|\bass\b|fiscal|justificatif|notification|notif |admission|controle|courrier|annulation|^ar\b|validation|valiation|pmsmp|checks? offres|refus/.test(t)) return null;
+  // 1.39 : les courriers (convocation, synthèse, invitation) annoncent ou résument un rendez-vous déjà compté à sa date.
+  if (CRM_FT_COURRIER.test(t)) return null;
   if (/activ|atelier|prestation|prepa|emploi stable|profil de compet|immersion|spectacle|webinaire/.test(t)) return "atelier";
   if (/formation|forum|salon|greta|reunion information|journee decouverte|stage|opticien|motivation/.test(t + " " + qui)) return "formation";
   if (/conseill|accompagnement|services prescrits|synthese|bilan|\bcre\b|diagnostic|retour de la|appel recu|entretien/.test(t) || it.canal === "entretien" || it.canal === "appel_entrant") return "conseiller";
@@ -3475,54 +3479,135 @@ function _crmCalculerIssues(S, now = new Date()) {
   });
 }
 
-// Bilan d'une période : candidatures envoyées (et leur issue), efforts et résultats.
+// Bilan d'une période : candidatures envoyées (et leur issue), efforts, temps et résultats.
 // Logique pure, testée ; les durées inconnues sont estimées (voir CRM_BILAN_MINUTES).
+// 1.40 : chaque chiffre a sa liste (B.listes[clé]) et le chiffre affiché = la longueur de cette liste (ou la somme de ses durées).
 const CRM_BILAN_MINUTES = { candidature: 30, echange: 15, visite: 30, rdv: 60, ft: 60 };
-function crmBilan(items, periode = "semaine", now = new Date(), plage = null) {
+
+// Une démarche une seule fois : une visite = une entreprise, un jour (même si plusieurs personnes ont été vues
+// ou si la visite existe dans l'ancien et le nouveau modèle) ; un autre échange = même entreprise, jour, canal et objet.
+// On garde la ligne la plus complète.
+function _crmUneParDemarche(liste) {
+  const reel = it => it.dossier && it.dossier !== CRM_SANS_DOSSIER;
+  const vus = new Map();
+  liste.forEach(it => {
+    const jour = it.date ? _crmCleJour(_crmActDate(it) || it.date) : "";
+    const k = (reel(it) ? it.dossier : it.id) + "|" + jour + "|" + it.canal
+      + (it.canal === "visite_terrain" ? "" : "|" + _crmNorm(it.titre) + "|" + _crmNorm(it.resume));
+    const deja = vus.get(k);
+    if (!deja || (it.resume || "").length > (deja.resume || "").length) vus.set(k, it);
+  });
+  const garde = new Set(vus.values());
+  return liste.filter(it => garde.has(it));
+}
+
+function _crmDureeDemarche(it) {
+  const saisie = it.raw && it.raw.duration_min;
+  if (saisie) return saisie;
+  if (it.canal === "candidature") return CRM_BILAN_MINUTES.candidature;
+  if (crmClasseFT(it)) return CRM_BILAN_MINUTES.ft;
+  if (_crmEstEntretienEmployeur(it)) return CRM_BILAN_MINUTES.rdv;
+  return it.canal === "visite_terrain" ? CRM_BILAN_MINUTES.visite : CRM_BILAN_MINUTES.echange;
+}
+
+// Ligne de temps (table temps_estime) → élément de liste.
+function _crmItemTemps(t) {
+  const est = t.categorie === "web" && t.estime;
+  return _crmItem({
+    id: "temps:" + t.categorie + ":" + t.jour + ":" + t.cle, src: "temps", kind: "temps", date: new Date(t.jour + "T12:00:00"),
+    company: est ? "Recherche sur le web (estimée)" : t.cle,
+    titre: est ? "Historique de navigation absent : moyenne d'un jour mesuré"
+      : (t.categorie === "web" ? (t.groupe ? t.groupe + " · " : "") : "") + _crmPl(t.sessions || 1, "session", "sessions"),
+    minutes: t.minutes, estime: !!t.estime, categorie: t.categorie, raw: t,
+  });
+}
+
+function crmBilan(items, periode = "semaine", now = new Date(), plage = null, temps = []) {
   const C = _crmCampagne();
   periode = _crmActPeriode(periode, plage);
   const { debut, fin } = _crmActBornes(periode, now, plage);
   const dans = d => d && d >= debut && d < fin;
   const fait = it => it.bucket === "done" && !["cancelled", "rescheduled"].includes(it.statut);
+  const reel = it => it.dossier && it.dossier !== CRM_SANS_DOSSIER;
+  const notes = it => (it.raw && it.raw.notes) || "";
+  const humaine = c => ["positive", "refus", "redirection"].includes(c.issue);
+  const embauche = c => c.raw && c.raw.cand_status === "embauche";
+  // Une ligne par dossier (la plus récente) : entreprises contactées, entretiens.
+  const parDossier = l => { const m = new Map(); l.slice().sort((a, b) => (b.date || 0) - (a.date || 0)).forEach(it => { const k = reel(it) ? it.dossier : it.id; if (!m.has(k)) m.set(k, it); }); return [...m.values()]; };
 
   const cands = items.filter(it => it.src === "appt" && it.canal === "candidature" && dans(it.date));
   const D = C ? C.decompte(cands.map(c => c.issue || "en_attente")) : { n: {}, total: cands.length, humaines: 0, arrivees: cands.length, taux: 0 };
-  // 1.37 : historique importé d'Excel (envois de 2025, réponses jamais suivies) — compté, mais signalé à part.
-  const hist = cands.filter(crmCandidatureHistorique);
-  const suivies = cands.filter(c => !crmCandidatureHistorique(c));
-  const DS = C ? C.decompte(suivies.map(c => c.issue || "en_attente")) : null;
-  D.historiques = { total: hist.length, ignoree: hist.filter(c => c.issue === "ignoree").length,
-                    tauxSuivi: hist.length && DS && DS.arrivees ? DS.taux : null, arriveesSuivies: DS ? DS.arrivees : 0, humainesSuivies: DS ? DS.humaines : 0 };
 
-  const echanges = [], rdv = [], ft = { conseiller: [], atelier: [], formation: [] };
+  const echangesBruts = [], rdvBruts = [], ft = { conseiller: [], atelier: [], formation: [] };
   items.forEach(it => {
     if (it._copie || !dans(_crmActDate(it)) || it.src === "job-email" || it.src === "legacy-app" || it.src === "legacy-journal") return;
     const classe = crmClasseFT(it);
     if (classe) { if (fait(it)) ft[classe].push(it); return; }
-    if (_crmEstEntretienEmployeur(it)) { if (fait(it)) rdv.push(it); return; }
+    if (_crmEstEntretienEmployeur(it)) { if (fait(it)) rdvBruts.push(it); return; }
     if (!fait(it) || it.canal === "candidature" || _crmActEstReponse(it)) return;
     if (/france travail|pole emploi/.test(_crmNorm(it.company || ""))) return;   // démarches administratives
-    if (it.src === "task" || ["email_envoye", "appel_sortant", "visite_terrain", "salon"].includes(it.canal)) echanges.push(it);
+    if (it.src === "task" || ["email_envoye", "appel_sortant", "visite_terrain", "salon"].includes(it.canal)) echangesBruts.push(it);
   });
+  const echanges = _crmUneParDemarche(echangesBruts);
+  const rdv = rdvBruts;
+  const ftTout = ft.conseiller.concat(ft.atelier, ft.formation);
+  const entreprises = parDossier(cands.concat(echanges, rdv).filter(reel));
+  const entretiens = parDossier(rdv);
+  const demarches = cands.concat(echanges, rdv, ftTout);
 
-  const reel = it => it.dossier && it.dossier !== CRM_SANS_DOSSIER;
-  const entreprises = new Set(cands.concat(echanges, rdv).filter(reel).map(it => it.dossier));
-  const dossiersEntretien = new Set(rdv.map(it => reel(it) ? it.dossier : it.id));
-  const nbFT = ft.conseiller.length + ft.atelier.length + ft.formation.length;
-  const duree = (it, defaut) => (it.raw && it.raw.duration_min) || defaut;
-  const minutes = cands.length * CRM_BILAN_MINUTES.candidature
-    + echanges.reduce((n, it) => n + duree(it, it.canal === "visite_terrain" ? CRM_BILAN_MINUTES.visite : CRM_BILAN_MINUTES.echange), 0)
-    + rdv.reduce((n, it) => n + duree(it, CRM_BILAN_MINUTES.rdv), 0)
-    + ft.conseiller.concat(ft.atelier, ft.formation).reduce((n, it) => n + duree(it, CRM_BILAN_MINUTES.ft), 0);
-  const demarches = cands.length + echanges.length + rdv.length + nbFT;
-  const entretiens = dossiersEntretien.size;
+  // Temps estimés : démarches (durée saisie ou forfait), recherche sur le web et projets (table temps_estime).
+  const j0 = _crmIsoJour(debut), j1 = _crmIsoJour(fin);
+  const tps = (temps || []).filter(t => t && t.jour >= j0 && t.jour < j1 && t.minutes > 0).map(_crmItemTemps);
+  const web = tps.filter(t => t.categorie === "web"), projets = tps.filter(t => t.categorie === "projet");
+  const somme = l => l.reduce((n, it) => n + (it.minutes || 0), 0);
+  const minutesDemarches = demarches.reduce((n, it) => n + _crmDureeDemarche(it), 0);
+  const tempsDemarches = demarches.map(it => Object.assign(Object.create(it), { minutes: _crmDureeDemarche(it), _ref: it }));
+
+  // 1.39 : efficacité de France Travail. Effort demandé (rendez-vous, ateliers, prestations) face à ce qu'il a apporté :
+  // offres proposées par le conseiller (« [ft:offres=N] » sur l'échange), candidatures qui en sont issues (« [ft:proposee] »),
+  // réponses, entretiens et emplois sur ces candidatures. Comparé aux démarches personnelles d'Alain.
+  const ftCands = cands.filter(c => /\[ft:proposee\]/.test(notes(c)));
+  const ftDossiers = new Set(ftCands.filter(reel).map(c => c.dossier));
+  const ftOffresItems = ftTout.filter(it => /\[ft:offres=\d+\]/.test(notes(it)));
+  const ftOffres = Math.max(ftCands.length, ftOffresItems.reduce((n, it) => n + Number(notes(it).match(/\[ft:offres=(\d+)\]/)[1]), 0));
+  const ftRdv = parDossier(rdv.filter(it => reel(it) && ftDossiers.has(it.dossier)));
+  const ftImpose = ft.conseiller.concat(ft.atelier);
+  const site = cands.filter(c => c.raw && c.raw.platform === "france_travail" && !ftCands.includes(c));
+  const siteDossiers = new Set(site.filter(reel).map(c => c.dossier));
+  const siteRdv = parDossier(rdv.filter(it => reel(it) && siteDossiers.has(it.dossier)));
+  const persoCands = cands.filter(c => !ftCands.includes(c));
+  const persoRdv = parDossier(rdv.filter(it => !(reel(it) && ftDossiers.has(it.dossier))));
+  const listes = {
+    candidatures: cands, reponses: cands.filter(humaine), entreprises, echanges, "rdv-employeur": rdv,
+    "ft-actions": ftTout, entretiens, demarches,
+    "temps-demarches": tempsDemarches, "temps-web": web, "temps-projets": projets, "temps-total": tempsDemarches.concat(web, projets),
+    "ft-conseiller": ft.conseiller, "ft-atelier": ft.atelier, "ft-formation": ft.formation, "ft-impose": ftImpose,
+    "ft-offres": ftOffresItems, "ft-candidatures": ftCands, "ft-reponses": ftCands.filter(humaine),
+    "ft-entretiens": ftRdv, "ft-emplois": ftCands.filter(embauche),
+    "ft-site": site, "ft-site-reponses": site.filter(humaine), "ft-site-entretiens": siteRdv,
+    "perso-demarches": persoCands.concat(echanges), "perso-entretiens": persoRdv, "perso-emplois": persoCands.filter(embauche),
+  };
+  ["positive", "refus", "redirection", "accuse_auto", "en_attente", "ignoree", "non_delivree"].forEach(k => { listes[k] = cands.filter(c => (c.issue || "en_attente") === k); });
+
+  const franceTravail = {
+    conseiller: ft.conseiller.length, atelier: ft.atelier.length, formation: ft.formation.length, impose: ftImpose.length,
+    heures: Math.round(ftImpose.reduce((n, it) => n + _crmDureeDemarche(it), 0) / 60),
+    offres: ftOffres, candidatures: ftCands.length, reponses: listes["ft-reponses"].length,
+    entretiens: ftRdv.length, emplois: listes["ft-emplois"].length,
+    site: { candidatures: site.length, reponses: listes["ft-site-reponses"].length, entretiens: siteRdv.length },
+    perso: { demarches: listes["perso-demarches"].length, entretiens: persoRdv.length, emplois: listes["perso-emplois"].length },
+    listes,   // compatibilité 1.39 (B.franceTravail.listes)
+  };
+  const minutesWeb = somme(web), minutesProjets = somme(projets);
   return {
-    periode, debut, fin, cands, decompte: D,
-    efforts: { candidatures: cands.length, entreprises: entreprises.size, echanges: echanges.length,
-               rdv: rdv.length, ft: { conseiller: ft.conseiller.length, atelier: ft.atelier.length, formation: ft.formation.length, total: nbFT },
-               heures: Math.round(minutes / 60), demarches },
-    resultats: { humaines: D.humaines, entretiens,
-                 parEntretien: entretiens ? Math.round(demarches / entretiens) : null },
+    periode, debut, fin, cands, decompte: D, franceTravail, listes,
+    efforts: { candidatures: cands.length, entreprises: entreprises.length, echanges: echanges.length,
+               rdv: rdv.length, ft: { conseiller: ft.conseiller.length, atelier: ft.atelier.length, formation: ft.formation.length, total: ftTout.length },
+               heures: Math.round(minutesDemarches / 60), demarches: demarches.length },
+    temps: { demarches: minutesDemarches, web: minutesWeb, projets: minutesProjets, total: minutesDemarches + minutesWeb + minutesProjets,
+             webEstime: web.some(t => t.estime), webTout: web.length > 0 && web.every(t => t.estime) },
+    resultats: { humaines: D.humaines, entretiens: entretiens.length,
+                 parEntretien: entretiens.length ? Math.round(demarches.length / entretiens.length) : null },
   };
 }
 
@@ -3542,6 +3627,50 @@ function crmBilanRatio(B) {
   if (!e) return dem + ", aucun entretien";
   return B.resultats.parEntretien + (B.resultats.parEntretien > 1 ? " démarches" : " démarche") + " pour 1 entretien";
 }
+
+// 1.39 : ratios « effort → résultat » de la section France Travail.
+function _crmPl(n, un, plusieurs) { return n + " " + (n > 1 ? plusieurs : un); }
+function crmBilanRatioFT(B) {
+  const F = B.franceTravail;
+  return _crmPl(F.impose, "rendez-vous ou atelier", "rendez-vous et ateliers") + " → " + _crmPl(F.entretiens, "entretien", "entretiens")
+    + (F.emplois ? ", " + _crmPl(F.emplois, "emploi", "emplois") : "");
+}
+function crmBilanRatioPerso(B) {
+  const P = B.franceTravail.perso;
+  return _crmPl(P.demarches, "démarche personnelle", "démarches personnelles") + " → " + _crmPl(P.entretiens, "entretien", "entretiens")
+    + (P.emplois ? ", " + _crmPl(P.emplois, "emploi", "emplois") : "");
+}
+
+// Durée lisible : « 45 min », « ≈ 12 h ».
+function crmDuree(min) {
+  min = Math.round(min || 0);
+  return min < 60 ? min + " min" : "≈ " + Math.round(min / 60) + " h";
+}
+
+// Listes ouvertes au clic sur un chiffre du Bilan (#bilan/<clé>), libellés du fil d'Ariane.
+const CRM_BILAN_LISTES = {
+  candidatures: "Candidatures envoyées", reponses: "Vraies réponses", entreprises: "Entreprises contactées",
+  echanges: "Échanges, visites et relances", "rdv-employeur": "Rendez-vous employeur", "ft-actions": "Actions France Travail",
+  entretiens: "Entretiens obtenus", demarches: "Démarches",
+  "temps-demarches": "Temps · démarches", "temps-web": "Temps · recherche sur le web", "temps-projets": "Temps · projets personnels",
+  "temps-total": "Temps de travail estimé",
+  "ft-conseiller": "France Travail · rendez-vous conseiller", "ft-atelier": "France Travail · ateliers et prestations",
+  "ft-formation": "France Travail · formations, forums, salons", "ft-impose": "France Travail · rendez-vous et ateliers",
+  "ft-offres": "France Travail · offres proposées", "ft-candidatures": "France Travail · candidatures sur ses offres",
+  "ft-reponses": "France Travail · réponses", "ft-entretiens": "France Travail · entretiens", "ft-emplois": "France Travail · emplois",
+  "ft-site": "Site France Travail · candidatures", "ft-site-reponses": "Site France Travail · réponses", "ft-site-entretiens": "Site France Travail · entretiens",
+  "perso-demarches": "Démarches personnelles", "perso-entretiens": "Entretiens (démarches personnelles)", "perso-emplois": "Emplois (démarches personnelles)",
+};
+const CRM_FT_LISTES = CRM_BILAN_LISTES;   // nom 1.39, gardé pour les liens existants
+function crmBilanLibelle(cle) {
+  if (CRM_BILAN_LISTES[cle]) return CRM_BILAN_LISTES[cle];
+  const I = _crmIssues();
+  return I[cle] ? I[cle].label : "";
+}
+window._bilanListe = "";
+function bilanVoirListe(cle) { navigate("bilan/" + cle); }
+// Clic sur une case de la grille des issues : même liste, même période.
+function bilanVoir(issue) { if (issue) bilanVoirListe(issue); else navigate("candidatures"); }
 
 async function renderBilan(userId) {
   _simpleActSurveiller();
@@ -3572,33 +3701,79 @@ function _tdbPeriodesHtml(periode, debut, fin, now) {
   return `<div class="kd-periodes" id="kd-periodes" role="group" aria-label="Période">${CRM_PERIODES.map(([k, lab]) => bouton(k, lab)).join("")}</div>${plage}`;
 }
 
-// Clic sur une case de la grille : la liste des candidatures concernées.
-function bilanVoir(issue) { window._candIssue = issue || ""; window._candFiltre = "all"; window._candQuery = ""; navigate(issue ? "bilan/" + issue : "candidatures"); }
+// Issue en texte simple dans les listes du Bilan (rouge réservé aux refus).
+function _crmIssueSobre(it) {
+  const m = it && it.issue && _crmIssues()[it.issue];
+  return m ? `<span class="kd-issue-sobre${it.issue === "refus" ? " kd-rouge" : ""}">${_crmEsc(m.label)}</span>` : "";
+}
 
-function _simpleRenderBilan() {
+// Liste derrière un chiffre du Bilan, sur la même période, triable (Nom, Objet, Date, Durée).
+function _simpleRenderBilanListe(cle) {
   const root = document.getElementById("simple-root");
   const S = window._crm;
   if (!root || !S) return;
   const now = new Date();
-  const B = crmBilan(S.items, window._actPeriode, now, window._actPlage);
-  const I = _crmIssues(), D = B.decompte, E = B.efforts, R = B.resultats;
-  const nb = k => (D.n && D.n[k]) || 0;
-  const pl = (n, un, plusieurs) => n + " " + (n > 1 ? plusieurs : un);
-  const pct = D.arrivees ? Math.round(D.taux * 100) : 0;
-  const H = D.historiques || { total: 0, ignoree: 0, tauxSuivi: null };
-  const HIST_TITRE = "Candidatures de 2025 importées de l'ancien tableau Excel : la date d'envoi vient du tableau et la réponse n'y était pas suivie.";
+  const B = crmBilan(S.items, window._actPeriode, now, window._actPlage, S.temps);
+  const brute = (B.listes[cle] || []).slice().sort((a, b) => (b.date ? b.date.getTime() : 0) - (a.date ? a.date.getTime() : 0));
+  const avecDuree = /^temps-/.test(cle);
+  const COLS = [
+    { k: "nom", label: "Nom", val: it => it.company || "" },
+    { k: "objet", label: "Objet", val: it => it.titre || "" },
+    { k: "date", label: "Date", type: "date", cote: "side", val: it => it.date },
+  ].concat(avecDuree ? [{ k: "duree", label: "Durée", type: "nombre", cote: "side", val: it => it.minutes || 0 }] : []);
+  const liste = _kdTrier("bilan-liste", brute, COLS);
+  const ligne = it => {
+    const src = it._ref || it;
+    let ouvrir = "void 0";
+    if (src.src !== "temps") {
+      // Un rendez-vous France Travail s'ouvre seul (la fiche France Travail est très longue) ; le reste ouvre sa fiche entreprise.
+      const d = src.src === "appt" && crmClasseFT(src) ? null : _simpleDossierDe(src);
+      ouvrir = d && d.key ? `crmOpenDossier('${_crmEsc(d.key)}')` : `crmEchangeForm(null,'${_crmEsc(src.id)}')`;
+    }
+    return _tdbLi({
+      ouvrir, cls: src.src === "temps" ? "kd-li-temps" : "",
+      titre: src.src === "temps" ? _crmEsc(src.company) : _crmIdentite(src.companyId, src.company || "Sans entreprise"),
+      sub: _tdbSub([_crmEsc(src.titre || ""), src.src === "temps" ? "" : _crmIssueSobre(src)]),
+      side: `<span class="kd-li-date">${it.date ? _crmJour(it.date) : "—"}</span>` + (avecDuree ? `<span class="kd-li-duree">${crmDuree(it.minutes)}</span>` : ""),
+    });
+  };
+  const total = avecDuree ? `<p class="kd-bl-total-liste">${_crmEsc(crmBilanLibelle(cle))} : <b>${crmDuree(brute.reduce((n, it) => n + (it.minutes || 0), 0))}</b></p>` : "";
+  const garde = _tdbGarderDefilement(root);
+  root.innerHTML = `
+    <div class="kd-tdb-tete">${_tdbPeriodesHtml(B.periode, B.debut, B.fin, now)}</div>
+    <div class="kd-tdb kd-tdb-une">
+      <section class="kd-carte kd-carte-liste ouverte" aria-label="${_crmEsc(crmBilanLibelle(cle))}">
+        ${total}
+        ${brute.length ? _kdTriBarre("bilan-liste", COLS) : ""}
+        <div class="kd-carte-corps" id="kd-corps-bilan-liste">
+          ${brute.length ? liste.map(ligne).join("") : `<p class="kd-act-aucune">Rien sur cette période.</p>`}
+        </div>
+      </section>
+    </div>`;
+  _tdbRendreDefilement(root, garde);
+}
 
-  const tuile = (n, texte, couleur, detail) => `<div class="kd-bl-tuile"${couleur ? ` style="--kd-issue:${couleur}"` : ""}><b>${n}</b><span>${texte}</span>${detail ? `<small>${detail}</small>` : ""}</div>`;
-  const ordre = ["positive", "refus", "redirection", "accuse_auto", "en_attente", "ignoree", "non_delivree"];
-  const barre = D.total ? `<div class="kd-bl-barre" role="img" aria-label="${ordre.filter(k => nb(k)).map(k => I[k].label + " " + nb(k)).join(", ")}">
-      ${ordre.filter(k => nb(k)).map(k => `<div style="flex:${nb(k)};--kd-issue:${I[k].couleur}" title="${_crmEsc(I[k].label)} : ${nb(k)}">${nb(k) / D.total >= .05 ? nb(k) : ""}</div>`).join("")}
-    </div>` : "";
-  const carte = k => `<button type="button" class="kd-bl-case" style="--kd-issue:${I[k].couleur}" onclick="bilanVoir('${k}')"${nb(k) ? "" : " disabled"}>
-      <span class="kd-bl-case-n">${nb(k)}</span><span class="kd-bl-case-t">${_crmEsc(I[k].label)}</span>
-      ${I[k].desc ? `<span class="kd-bl-case-d">${_crmEsc(I[k].desc)}</span>` : ""}
-      ${k === "ignoree" && H.ignoree ? `<span class="kd-bl-case-h" title="${_crmEsc(HIST_TITRE)}">dont ${H.ignoree} ${H.ignoree > 1 ? "historiques" : "historique"} (import Excel)</span>` : ""}
-    </button>`;
-  const ligneE = (n, texte) => `<li><b>${n}</b><span>${texte}</span></li>`;
+// 1.40 : Bilan sobre — une couleur neutre, une couleur d'accent (rouge réservé aux refus), aucun texte sous les chiffres,
+// chaque chiffre ouvre la liste de ce qu'il compte (même période).
+function _simpleRenderBilan() {
+  const root = document.getElementById("simple-root");
+  const S = window._crm;
+  if (!root || !S) return;
+  if (window._bilanListe && crmBilanLibelle(window._bilanListe)) return _simpleRenderBilanListe(window._bilanListe);
+  const now = new Date();
+  const B = crmBilan(S.items, window._actPeriode, now, window._actPlage, S.temps);
+  const I = _crmIssues(), D = B.decompte, E = B.efforts, R = B.resultats, F = B.franceTravail, T = B.temps, L = B.listes;
+  const n = k => (L[k] || []).length;
+  const pct = D.arrivees ? Math.round(D.taux * 100) : 0;
+  const pl = (x, un, plusieurs) => x > 1 ? plusieurs : un;
+
+  // Un chiffre = un bouton vers sa liste ; inactif quand la liste est vide.
+  const tuile = (valeur, texte, cle) => `<button type="button" class="kd-bl-tuile" onclick="bilanVoirListe('${cle}')"${n(cle) ? "" : " disabled"}><b>${valeur}</b><span>${texte}</span></button>`;
+  const carte = k => `<button type="button" class="kd-bl-case${k === "refus" ? " kd-bl-refus" : ""}" onclick="bilanVoir('${k}')"${n(k) ? "" : " disabled"}${I[k].desc ? ` title="${_crmEsc(I[k].desc)}"` : ""}>
+      <span class="kd-bl-case-n">${n(k)}</span><span class="kd-bl-case-t">${_crmEsc(I[k].label)}</span></button>`;
+  const ligne = (valeur, texte, cle, cls) => `<li${cls ? ` class="${cls}"` : ""}><button type="button" class="kd-bl-lien" onclick="bilanVoirListe('${cle}')"${n(cle) ? "" : " disabled"}><b>${valeur}</b><span>${texte}</span></button></li>`;
+  const lien = (texte, cle) => n(cle) ? `<button type="button" class="kd-bl-lien-txt" onclick="bilanVoirListe('${cle}')">${_crmEsc(texte)}</button>` : _crmEsc(texte);
+  const webLib = "recherche sur le web" + (T.webTout ? " (estimée)" : T.webEstime ? " (en partie estimée)" : "");
 
   const garde = _tdbGarderDefilement(root);
   root.innerHTML = `
@@ -3606,13 +3781,10 @@ function _simpleRenderBilan() {
     <div class="kd-tdb kd-tdb-une">
       <div class="kd-bl" id="kd-bl">
         <div class="kd-bl-tuiles">
-          ${tuile(D.total, D.total > 1 ? "candidatures envoyées" : "candidature envoyée")}
-          ${tuile(D.humaines, D.humaines > 1 ? "vraies réponses" : "vraie réponse", I.positive.couleur, "une personne a répondu")}
-          ${tuile(nb("ignoree"), nb("ignoree") > 1 ? "ignorées" : "ignorée", I.ignoree.couleur, H.ignoree ? `dont ${H.ignoree} ${H.ignoree > 1 ? "historiques" : "historique"}` : "silence après 30 jours")}
-          ${tuile(pct + " %", "taux de vraie réponse", "", (D.arrivees ? `${D.humaines} ÷ ${pl(D.arrivees, "envoi arrivé", "envois arrivés")}` : "")
-            + (H.tauxSuivi !== null ? `<br><span title="Sans les ${H.total} candidatures importées d'Excel (réponses non suivies) : ${H.humainesSuivies} ÷ ${H.arriveesSuivies}">hors historique : ${Math.round(H.tauxSuivi * 100)} %</span>` : ""))}
+          ${tuile(D.total, pl(D.total, "candidature envoyée", "candidatures envoyées"), "candidatures")}
+          ${tuile(D.humaines, pl(D.humaines, "vraie réponse", "vraies réponses"), "reponses")}
+          ${tuile(pct + " %", "taux de vraie réponse", "reponses")}
         </div>
-        ${barre}
         ${D.total ? `
         <div class="kd-bl-groupe"><h2>Une personne a répondu</h2><div class="kd-bl-cases">${["positive", "refus", "redirection"].map(carte).join("")}</div></div>
         <div class="kd-bl-groupe"><h2>Pas de vraie réponse</h2><div class="kd-bl-cases">${["accuse_auto", "en_attente", "ignoree", "non_delivree"].map(carte).join("")}</div></div>`
@@ -3621,28 +3793,63 @@ function _simpleRenderBilan() {
           <section class="kd-carte kd-bl-efforts">
             <h2>Efforts</h2>
             <ul class="kd-bl-liste">
-              ${ligneE(E.candidatures, E.candidatures > 1 ? "candidatures envoyées" : "candidature envoyée")}
-              ${ligneE(E.entreprises, E.entreprises > 1 ? "entreprises contactées" : "entreprise contactée")}
-              ${ligneE(E.echanges, "échanges, visites et relances")}
-              ${ligneE(E.rdv, "rendez-vous employeur")}
-              ${ligneE(E.ft.conseiller, "rendez-vous conseiller France Travail")}
-              ${ligneE(E.ft.atelier, "ateliers et prestations")}
-              ${ligneE(E.ft.formation, "formations, forums et salons")}
-              ${ligneE("≈ " + E.heures + " h", `<span title="Durée saisie, sinon estimée : candidature 30 min, échange 15 min, visite 30 min, rendez-vous ou atelier 1 h">de travail estimé</span>`)}
+              ${ligne(E.candidatures, pl(E.candidatures, "candidature envoyée", "candidatures envoyées"), "candidatures")}
+              ${ligne(E.entreprises, pl(E.entreprises, "entreprise contactée", "entreprises contactées"), "entreprises")}
+              ${ligne(E.echanges, "échanges, visites et relances", "echanges")}
+              ${ligne(E.rdv, "rendez-vous employeur", "rdv-employeur")}
+              ${ligne(E.ft.total, pl(E.ft.total, "action France Travail", "actions France Travail"), "ft-actions")}
+            </ul>
+            <h3>Temps de travail estimé</h3>
+            <ul class="kd-bl-liste">
+              ${ligne(crmDuree(T.demarches), "démarches", "temps-demarches")}
+              ${ligne(crmDuree(T.web), webLib, "temps-web")}
+              ${ligne(crmDuree(T.projets), "projets personnels", "temps-projets")}
+              ${ligne(crmDuree(T.total), "au total", "temps-total", "kd-bl-total")}
             </ul>
           </section>
           <section class="kd-carte kd-bl-resultats">
             <h2>Résultats</h2>
             <ul class="kd-bl-liste">
-              ${ligneE(R.humaines, R.humaines > 1 ? "réponses humaines" : "réponse humaine")}
-              ${ligneE(R.entretiens, R.entretiens > 1 ? "entretiens obtenus" : "entretien obtenu")}
+              ${ligne(R.entretiens, pl(R.entretiens, "entretien obtenu", "entretiens obtenus"), "entretiens")}
             </ul>
-            <p class="kd-bl-ratio">${_crmEsc(crmBilanRatio(B))}
+            <p class="kd-bl-ratio">${lien(crmBilanRatio(B), "demarches")}
               <button type="button" class="kd-bl-info" aria-expanded="false" aria-controls="kd-bl-def" title="${_crmEsc(CRM_DEF_DEMARCHE)}"
                       onclick="const d=document.getElementById('kd-bl-def');d.hidden=!d.hidden;this.setAttribute('aria-expanded',String(!d.hidden))">?<span class="sr-only"> Ce qui compte comme une démarche</span></button></p>
             <p class="kd-bl-def" id="kd-bl-def" hidden>${_crmEsc(CRM_DEF_DEMARCHE)}</p>
           </section>
         </div>
+        <section class="kd-carte kd-bl-ft" aria-labelledby="kd-bl-ft-t">
+          <h2 id="kd-bl-ft-t">France Travail : effort demandé, résultat obtenu</h2>
+          <div class="kd-bl-face">
+            <div class="kd-bl-efforts">
+              <h3>Demandé par France Travail</h3>
+              <ul class="kd-bl-liste">
+                ${ligne(F.conseiller, "rendez-vous et échanges conseiller", "ft-conseiller")}
+                ${ligne(F.atelier, "ateliers et prestations", "ft-atelier")}
+                ${ligne("≈ " + F.heures + " h", "de rendez-vous et d'ateliers", "ft-impose")}
+                ${ligne(F.formation, "formations, forums et salons", "ft-formation")}
+              </ul>
+            </div>
+            <div class="kd-bl-resultats">
+              <h3>Apporté par France Travail</h3>
+              <ul class="kd-bl-liste">
+                ${ligne(F.offres, pl(F.offres, "offre proposée par le conseiller", "offres proposées par le conseiller"), "ft-offres")}
+                ${ligne(F.candidatures, pl(F.candidatures, "candidature sur ces offres", "candidatures sur ces offres"), "ft-candidatures")}
+                ${ligne(F.reponses, pl(F.reponses, "réponse obtenue", "réponses obtenues"), "ft-reponses")}
+                ${ligne(F.entretiens, pl(F.entretiens, "entretien obtenu", "entretiens obtenus"), "ft-entretiens")}
+                ${ligne(F.emplois, pl(F.emplois, "emploi retrouvé", "emplois retrouvés"), "ft-emplois")}
+              </ul>
+            </div>
+          </div>
+          <div class="kd-bl-ratios">
+            <p class="kd-bl-ratio"><small>France Travail</small>${lien(_crmPl(F.impose, "rendez-vous ou atelier", "rendez-vous et ateliers"), "ft-impose")}
+              → ${lien(_crmPl(F.entretiens, "entretien", "entretiens"), "ft-entretiens")}${F.emplois ? ", " + lien(_crmPl(F.emplois, "emploi", "emplois"), "ft-emplois") : ""}</p>
+            <p class="kd-bl-ratio"><small>Vos démarches</small>${lien(_crmPl(F.perso.demarches, "démarche personnelle", "démarches personnelles"), "perso-demarches")}
+              → ${lien(_crmPl(F.perso.entretiens, "entretien", "entretiens"), "perso-entretiens")}${F.perso.emplois ? ", " + lien(_crmPl(F.perso.emplois, "emploi", "emplois"), "perso-emplois") : ""}</p>
+          </div>
+          <p class="kd-bl-site">Site France Travail : ${lien(_crmPl(F.site.candidatures, "candidature", "candidatures"), "ft-site")}
+            → ${lien(_crmPl(F.site.reponses, "réponse", "réponses"), "ft-site-reponses")}, ${lien(_crmPl(F.site.entretiens, "entretien", "entretiens"), "ft-site-entretiens")}</p>
+        </section>
       </div>
     </div>`;
   _tdbRendreDefilement(root, garde);

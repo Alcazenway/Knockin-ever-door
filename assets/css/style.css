@@ -3919,4 +3919,54 @@ body:has(#modal-overlay.show) .kd-add-menu, body:has(#crm-panel.open) .kd-add-me
   color: inherit; font-size: .8rem; font-weight: 700; line-height: 1; cursor: pointer; vertical-align: middle; opacity: .75; }
 .kd-bl-info:hover, .kd-bl-info:focus-visible, .kd-bl-info[aria-expanded="true"] { opacity: 1; }
 .kd-bl-def { margin: .5rem 0 0; color: #475467; font-size: .82rem; line-height: 1.45; }
+/* 1.39 : section France Travail (même style que Efforts / Résultats) */
+.kd-bl-ft { padding: 1rem 1.15rem; }
+.kd-bl-ft > h2 { margin: 0 0 .75rem; font-size: 1rem; }
+.kd-bl-ft h3 { margin: 0 0 .35rem; font-size: .8rem; font-weight: 650; color: #667085; text-transform: uppercase; letter-spacing: .04em; }
+.kd-bl-lien { display: flex; align-items: baseline; gap: .55rem; width: 100%; padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.kd-bl-lien:hover:not(:disabled) span, .kd-bl-lien-txt:hover { text-decoration: underline; }
+.kd-bl-lien:disabled { cursor: default; opacity: .7; }
+.kd-bl-lien:focus-visible, .kd-bl-lien-txt:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
+.kd-bl-lien-txt { padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.kd-bl-ratios { display: grid; grid-template-columns: 1fr 1fr; gap: .8rem; }
+.kd-bl-ratios .kd-bl-ratio small { display: block; font-size: .72rem; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; opacity: .8; }
+.kd-bl-ratio-ok { background: #ECFDF3; color: #067647; }
+.kd-bl-ratio-neutre { background: #F2F4F7; color: #344054; }
+@media (max-width: 768px) { .kd-bl-ratios { grid-template-columns: 1fr; } }
 @media (max-width: 768px) { .kd-bl-info { width: 1.9rem; height: 1.9rem; } }
+
+/* ── 1.40.0 : Bilan sobre — un neutre, un accent (bleu de l'appli), rouge réservé aux refus ; tout chiffre est un lien ── */
+.kd-bl { --bl-accent: var(--primary); --bl-neutre: #344054; --bl-refus: #B42318; --bl-bord: #E7EAF0; }
+.kd-bl-tuiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.kd-bl-tuile { font: inherit; text-align: left; color: var(--bl-neutre); cursor: pointer; border-left: 1px solid var(--bl-bord); }
+.kd-bl-tuile b { color: var(--bl-accent); }
+.kd-bl-tuile:hover:not(:disabled) { box-shadow: 0 4px 12px -4px rgba(16,24,40,.15); }
+.kd-bl-tuile:hover:not(:disabled) span { text-decoration: underline; }
+.kd-bl-tuile:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+.kd-bl-tuile:disabled { cursor: default; }
+.kd-bl-tuile:disabled b { color: var(--bl-neutre); }
+.kd-bl-case { border-left: 1px solid var(--bl-bord); color: var(--bl-neutre); }
+.kd-bl-case:disabled { opacity: 1; }
+.kd-bl-case-n { color: var(--bl-accent); }
+.kd-bl-case:disabled .kd-bl-case-n { color: #98A2B3; }
+.kd-bl-refus .kd-bl-case-n { color: var(--bl-refus); }
+.kd-bl-efforts, .kd-bl-resultats { --kd-accent: var(--bl-accent, var(--primary)); }
+.kd-bl-lien:disabled { opacity: 1; }
+.kd-bl-lien:disabled b { color: #98A2B3; }
+.kd-bl-face .kd-bl-efforts h3 { margin: 1rem 0 .35rem; font-size: .8rem; font-weight: 650; color: #667085; text-transform: uppercase; letter-spacing: .04em; }
+.kd-bl-ft .kd-bl-efforts h3 { margin-top: 0; }
+.kd-bl-total span { font-weight: 700; color: var(--bl-neutre); }
+.kd-bl-ratio, .kd-bl-ratio-neutre, .kd-bl-ratio-ok { background: #F2F4F7; color: var(--bl-neutre); }
+.kd-bl-ratio .kd-bl-lien-txt { color: inherit; }
+.kd-bl-site { margin: .7rem 0 0; font-size: .88rem; color: var(--bl-neutre); }
+.kd-li-duree { margin-left: .7rem; min-width: 3.6rem; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; color: #344054; white-space: nowrap; }
+.kd-li-temps { cursor: default; }
+.kd-bl-total-liste { margin: 0; padding: .7rem 1.1rem; border-bottom: 1px solid #F0F2F5; color: #344054; font-size: .9rem; }
+@media (max-width: 768px) {
+  .kd-bl-tuiles { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .45rem; }
+  .kd-bl-tuile { padding: .65rem .6rem; }
+  .kd-bl-tuile b { font-size: 1.3rem; }
+  .kd-bl-tuile span { font-size: .74rem; line-height: 1.25; }
+}
+.kd-issue-sobre { color: #475467; font-weight: 600; }
+.kd-issue-sobre.kd-rouge { color: #B42318; }
