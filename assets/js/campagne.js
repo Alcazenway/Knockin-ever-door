@@ -24,7 +24,7 @@
 
   // Statuts d'une candidature (colonne appointments.cand_status).
   const STATUTS = {
-    envoyee:    { emoji: "📤", label: "Envoyée",    css: "env" },
+    envoyee:    { emoji: "📤", label: "En cours",   css: "env" },
     reponse:    { emoji: "📩", label: "Réponse",    css: "rep" },
     entretien:  { emoji: "🤝", label: "Entretien",  css: "ent" },
     refus:      { emoji: "❌", label: "Refus",      css: "ref" },

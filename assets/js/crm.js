@@ -2680,7 +2680,7 @@ function _simpleDossierDe(it) {
 // ── Tableau de bord (1.34, refonte 1.35) ──────────────────────
 // Titre = date du jour ; mini-compteurs à droite du titre ; filtres de période ;
 // quatre cartes repliables qui tiennent dans la fenêtre (défilement interne).
-// Les cartes datées suivent la période ; À faire et En cours montrent l'état courant.
+// Toutes les cartes suivent la période, sauf Actions à faire (tout ce qui reste à faire).
 const TDB_MOBILE = "(max-width: 900px)";
 const TDB_CARTES = ["reponses", "afaire", "encours", "sansreponse", "realisees"];
 const TDB_REPLIE_DEFAUT = { bureau: [], mobile: ["encours", "sansreponse", "realisees"] };
@@ -2754,17 +2754,9 @@ function _simpleRenderAujourdhui() {
 
   const todo = S.items.filter(i => i.bucket === "todo")
     .sort((a, b) => (a.date ? a.date.getTime() : 9e15) - (b.date ? b.date.getTime() : 9e15));
-  // 1.41 : un dossier dont la dernière démarche est restée sans réponse (plus de 30 jours, rien depuis) passe dans « Ghosté ».
-  const fantomes = crmDossiersSansReponse(S, now);
   const SR = crmSansReponse(S.items, window._actPeriode, now, window._actPlage);
-  const enCours = S.dossiers.filter(d => _crmDossierReel(d) && d.vivant && !fantomes.has(d.key))
-    .sort((a, b) => {
-      const da = a.prochaine ? a.prochaine.date.getTime() : (a.dernier && a.dernier.date ? -a.dernier.date.getTime() : 9e15);
-      const db = b.prochaine ? b.prochaine.date.getTime() : (b.dernier && b.dernier.date ? -b.dernier.date.getTime() : 9e15);
-      return da - db;
-    });
-  const entretiens = S.items.filter(i => i.src === "appt" && i.canal === "entretien"
-    && i.statut === "scheduled" && i.date && _crmJoursDepuis(i.date) >= 0);
+  // 1.45 : la carte « Candidatures envoyées » suit la période choisie (date d'envoi).
+  const envoyees = A.candidatures;
 
   const voir = it => `crmVoirActivite('${_crmEsc(it.id)}')`;
   const sub = parts => parts.filter(Boolean).join(`<span class="kd-li-sep" aria-hidden="true"> · </span>`);
@@ -2812,26 +2804,23 @@ function _simpleRenderAujourdhui() {
   ];
   const aFaire = todo.length ? _kdTrier("tdb-afaire", todo, TRI_TODO).slice(0, MAX).map(ligneTodo).join("") + plus(todo.length, "window._crmTab='todo';navigate('suivi')") : aucune;
 
-  // En cours : dossiers ouverts, statut de la candidature et dernier échange.
-  const ligneCours = d => {
-    const dern = d.dernier && d.dernier.date ? d.dernier : null;
-    const canal = dern ? (CRM_CANAL[dern.canal] || CRM_CANAL.autre) : null;
-    const poste = d.candidature ? _simplePoste(d.candidature, d.nom) : "";
+  // Candidatures envoyées pendant la période : entreprise, poste, date d'envoi, statut.
+  const ligneCours = it => {
+    const poste = _simplePoste(it, it.company);
     return ligne({
-      ouvrir: `crmOpenDossier('${_crmEsc(d.key)}')`,
-      titre: _crmIdentite(d.companyId, d.nom),
+      ouvrir: it.src === "appt" ? `crmOuvrirCandidature('${_crmEsc(it.id)}')||${voir(it)}` : voir(it),
+      titre: _crmIdentite(it.companyId, it.company || "Sans entreprise"),
       sub: poste && poste !== "—" ? _crmEsc(poste) : "",
-      side: (dern ? quand(`<span title="${_crmEsc(canal.label)}" aria-label="${_crmEsc(canal.label)}">${canal.emoji}</span> ${_crmJourCourt(dern.date)}`) : "")
-        + ((d.candidature && _simplePill(d.candStatut)) || ""),
+      side: quand(_crmJourCourt(_crmActDate(it))) + ((it.candStatut && _simplePill(it.candStatut)) || ""),
     });
   };
   const TRI_COURS = [
-    { k: "entreprise", label: "Entreprise", val: d => d.nom },
-    { k: "poste", label: "Poste", val: d => d.candidature ? _kdPosteTri(_simplePoste(d.candidature, d.nom)) : "" },
-    { k: "dernier", label: "Dernier échange", type: "date", cote: "side", val: d => d.dernier && d.dernier.date },
-    { k: "statut", label: "Statut", cote: "side", val: d => d.candidature ? _kdLibelleStatut(d.candStatut) : "" },
+    { k: "entreprise", label: "Entreprise", val: it => it.company || "" },
+    { k: "poste", label: "Poste", val: it => _kdPosteTri(_simplePoste(it, it.company)) },
+    { k: "date", label: "Envoyée le", type: "date", cote: "side", val: it => _crmActDate(it) },
+    { k: "statut", label: "Statut", cote: "side", val: it => it.candStatut ? _kdLibelleStatut(it.candStatut) : "" },
   ];
-  const cours = enCours.length ? _kdTrier("tdb-encours", enCours, TRI_COURS).slice(0, MAX).map(ligneCours).join("") + plus(enCours.length, "navigate('entreprises')") : aucune;
+  const cours = envoyees.length ? _kdTrier("tdb-encours", envoyees, TRI_COURS).slice(0, MAX).map(ligneCours).join("") + plus(envoyees.length, "navigate('candidatures')") : aucune;
 
   // Ghosté (1.41, renommée 1.42) : démarches restées sans aucune réponse humaine plus de 30 jours après (règle : crmSansReponseTout).
   const ligneSR = r => {
@@ -2897,7 +2886,7 @@ function _simpleRenderAujourdhui() {
   const TRIS = {
     reponses: A.reponses.length ? _kdTriBarre("tdb-reponses", TRI_REP) : "",
     afaire: todo.length ? _kdTriBarre("tdb-afaire", TRI_TODO, true) : "",
-    encours: enCours.length ? _kdTriBarre("tdb-encours", TRI_COURS) : "",
+    encours: envoyees.length ? _kdTriBarre("tdb-encours", TRI_COURS) : "",
     sansreponse: SR.liste.length ? _kdTriBarre("tdb-sansreponse", TRI_SR, true) : "",
     realisees: A.lots.length ? _kdTriBarre("tdb-realisees", TRI_FAIT, true) : "",
   };
@@ -2905,9 +2894,9 @@ function _simpleRenderAujourdhui() {
   // Mini-compteurs (dans l'en-tête de page, à droite du titre)
   const mini = (n, un, plusieurs, cible) => `<button class="kd-mini" onclick="${cible}"><b>${n}</b> ${n > 1 ? plusieurs : un}</button>`;
   const minis = `<div class="kd-minis">
-      ${mini(A.compteurs.candidatures, "candidature", "candidatures", "navigate('candidatures')")}
+      ${mini(A.compteurs.candidatures, "candidature", "candidatures", "tdbBasculer('encours',true)")}
       ${mini(A.compteurs.reponses, "réponse", "réponses", "tdbBasculer('reponses',true)")}
-      ${mini(entretiens.length, "entretien", "entretiens", "navigate('candidatures')")}
+      ${mini(A.compteurs.entretiens, "entretien", "entretiens", "navigate('candidatures')")}
       ${mini(todo.length, "à faire", "à faire", "tdbBasculer('afaire',true)")}
       <button class="kd-mini kd-mini-bilan" onclick="navigate('bilan')" title="Bilan des réponses et des efforts">Bilan →</button>
     </div>`;
@@ -2955,7 +2944,7 @@ function _simpleRenderAujourdhui() {
     <div class="kd-tdb">
       <div class="kd-tdb-col">
         ${carte("reponses", "Réponses reçues", A.reponses.length, reponses)}
-        ${carte("encours", "En cours", enCours.length, cours)}
+        ${carte("encours", "Candidatures envoyées", envoyees.length, cours)}
         ${carte("sansreponse", "Ghosté", SR.liste.length, sansReponse)}
       </div>
       <div class="kd-tdb-col">
@@ -3172,10 +3161,16 @@ function crmActiviteRecente(items, periode = "semaine", now = new Date(), plage 
   lots.sort((a, b) => (b.jour - a.jour) || (b.items.length - a.items.length) || a.type.localeCompare(b.type));
 
   const nbActions = lots.reduce((n, l) => n + l.items.length, 0);
+  // 1.45 : « Candidatures envoyées » = candidatures envoyées pendant la période (une ligne chacune, sans les copies d'import).
+  const candidatures = lots.filter(l => l.type === "candidature")
+    .reduce((t, l) => t.concat(l.items.filter(it => !it._copie)), [])
+    .sort((a, b) => _crmActDate(b) - _crmActDate(a));
+  // Entretiens dont la date tombe dans la période (passés ou prévus), hors annulés et reportés.
+  const entretiens = items.filter(it => it.src === "appt" && it.canal === "entretien" && it.date
+    && !["cancelled", "rescheduled"].includes(it.statut) && dans(it.date));
   return {
-    periode, debut, fin, reponses, lots,
-    compteurs: { reponses: reponses.length, actions: nbActions,
-                 candidatures: lots.filter(l => l.type === "candidature").reduce((n, l) => n + l.items.length, 0) },
+    periode, debut, fin, reponses, lots, candidatures, entretiens,
+    compteurs: { reponses: reponses.length, actions: nbActions, candidatures: candidatures.length, entretiens: entretiens.length },
   };
 }
 

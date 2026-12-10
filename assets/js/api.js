@@ -86,7 +86,7 @@ async function robotApply(payload) {
 }
 
 // ── La Bonne Boite ────────────────────────────────────────────
-// Requiert le scope "api_labonneboitev1" sur votre app France Travail
+// Requiert le scope "api_labonneboitev2" sur votre app France Travail
 
 async function searchLBBCompanies(zone, radius, romeCode = "") {
   const headers = await getAuthHeaders();
