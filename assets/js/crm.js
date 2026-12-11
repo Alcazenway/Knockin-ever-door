@@ -3386,11 +3386,26 @@ function homeSetOnglet() { _simpleRenderAujourdhui(); }
 // Réponses d'employeurs et actions réalisées regroupées par jour et par type.
 // Logique pure (crmActiviteRecente) séparée du rendu pour être testée.
 // 1.50 : liste du sélecteur de période (un bouton, une liste) ; « avanthier » reste lisible (anciens liens).
-const CRM_PERIODES = [["aujourdhui", "Aujourd'hui"], ["hier", "Hier"], ["7j", "7 derniers jours"], ["30j", "30 derniers jours"],
+const CRM_PERIODES = [["aujourdhui", "Aujourd'hui"], ["hier", "Hier"],
+  ["jour2", ""], ["jour3", ""], ["jour4", ""], ["jour5", ""], ["jour6", ""],
+  ["7j", "7 derniers jours"], ["30j", "30 derniers jours"],
   ["semaine", "Cette semaine"], ["semainederniere", "Semaine dernière"], ["mois", "Ce mois-ci"],
   ["moisdernier", "Mois dernier"], ["annee", "Cette année"], ["tout", "Tout"], ["plage", "Personnalisée"]];
 const CRM_PERIODES_GROUPE2 = "semaine";   // séparateur avant « Cette semaine »
 const CRM_PERIODES_ANCIENNES = { avanthier: "Avant-hier" };
+function crmPeriodeJourDecalage(periode) {
+  if (periode === "aujourdhui") return 0;
+  if (periode === "hier") return 1;
+  if (periode === "avanthier") return 2;
+  return /^jour[2-6]$/.test(periode) ? Number(periode.slice(4)) : null;
+}
+function crmPeriodeJourNom(periode, now = new Date()) {
+  const recul = crmPeriodeJourDecalage(periode);
+  if (recul === null) return null;
+  const date = new Date(now); date.setDate(date.getDate() - recul);
+  const nom = ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."][date.getDay()];
+  return recul === 0 ? "Aujourd'hui · " + nom : recul === 1 ? "Hier · " + nom : nom.charAt(0).toUpperCase() + nom.slice(1);
+}
 window._actPeriode = "semaine";      // défaut : lundi de la semaine en cours → aujourd'hui inclus
 window._actPlage = null;             // période choisie : { debut: "AAAA-MM-JJ", fin: "AAAA-MM-JJ" } (bornes incluses)
 window._actOuverts = new Set();      // lots dépliés, conservés au rafraîchissement
@@ -3431,6 +3446,8 @@ function _crmActPlage(plage) {
 function _crmActBornes(periode, now, plage = null) {
   const auj = new Date(now); auj.setHours(0, 0, 0, 0);
   const jour = n => { const d = new Date(auj); d.setDate(d.getDate() + n); return d; };
+  const recul = crmPeriodeJourDecalage(periode);
+  if (recul !== null) return { debut: jour(-recul), fin: jour(1 - recul) };
   const lundi = jour(-((auj.getDay() + 6) % 7));
   const y = auj.getFullYear(), m = auj.getMonth();
   switch (periode) {
@@ -3527,7 +3544,9 @@ function crmPeriodePrecedente(periode, plage, now) {
   return { plage: _crmPlageDe(d, f), libelle };
 }
 
-function crmPeriodeNom(periode, plage) {
+function crmPeriodeNom(periode, plage, now = new Date()) {
+  const jour = crmPeriodeJourNom(periode, now);
+  if (jour) return jour;
   const e = CRM_PERIODES.find(([k]) => k === periode);
   if (periode === "plage") {
     const p = _crmActPlage(plage);
@@ -3565,7 +3584,12 @@ function _perPoser(cible, periode, plage) {
   _simpleRedessiner();
   if (typeof _crmNavSync === "function") _crmNavSync();
 }
-function perOuvrir(cible) { window._perMenu = window._perMenu === cible ? "" : cible; _simpleRedessiner(); }
+function perOuvrir(cible) {
+  window._perMenu = window._perMenu === cible ? "" : cible;
+  _simpleRedessiner();
+  const actif = typeof document !== "undefined" && document.querySelector && document.querySelector(".kd-per-menu .on");
+  if (actif && actif.scrollIntoView) actif.scrollIntoView({ block: "nearest" });
+}
 function perFermer() { if (!window._perMenu) return; window._perMenu = ""; _simpleRedessiner(); }
 function perChoisir(cible, k) { if (k === "plage") return; _perPoser(cible, _crmActPeriode(k), null); }
 function perPas(cible, sens) {
@@ -3589,9 +3613,9 @@ function crmPeriodeHtml(cible, now = new Date()) {
   let menu = "";
   if (ouvert) {
     const { debut, fin } = _crmActBornes(periode, now, plage);
-    const items = CRM_PERIODES.filter(([k]) => k !== "plage").map(([k, lab]) => `${k === CRM_PERIODES_GROUPE2 ? `<hr class="kd-per-sep">` : ""}
+    const items = CRM_PERIODES.filter(([k]) => k !== "plage").map(([k, lab]) => `${k === CRM_PERIODES_GROUPE2 || k === "7j" ? `<hr class="kd-per-sep">` : ""}
       <button type="button" class="kd-per-it${k === periode ? " on" : ""}" role="menuitemradio" aria-checked="${k === periode}" data-periode="${k}" onclick="perChoisir('${cible}','${k}')">
-        <span class="kd-per-ck" aria-hidden="true">${k === periode ? "✓" : ""}</span><span>${esc(lab)}</span><span class="kd-per-dt">${esc(crmPeriodeDates(k, null, now))}</span></button>`).join("");
+        <span class="kd-per-ck" aria-hidden="true">${k === periode ? "✓" : ""}</span><span>${esc(crmPeriodeJourNom(k, now) || lab)}</span><span class="kd-per-dt">${esc(crmPeriodeDates(k, null, now))}</span></button>`).join("");
     menu = `<div class="kd-per-fond" onclick="perFermer()"></div>
       <div class="kd-per-menu" role="menu" aria-label="Période" onkeydown="if(event.key==='Escape')perFermer()">
         ${items}
@@ -3610,7 +3634,7 @@ function crmPeriodeHtml(cible, now = new Date()) {
   return `<div class="kd-per" id="kd-per">
       <button type="button" class="kd-per-fl" onclick="perPas('${cible}',-1)"${avant ? "" : " disabled"} title="Période précédente" aria-label="Période précédente">‹</button>
       <button type="button" class="kd-per-btn" aria-haspopup="menu" aria-expanded="${ouvert}" onclick="perOuvrir('${cible}')">
-        <span aria-hidden="true">📅</span><b>${esc(crmPeriodeNom(periode, plage))}</b><span class="kd-per-dates">${esc(crmPeriodeDates(periode, plage, now))}</span><i aria-hidden="true">▾</i></button>
+        <span aria-hidden="true">📅</span><b>${esc(crmPeriodeNom(periode, plage, now))}</b><span class="kd-per-dates">${esc(crmPeriodeDates(periode, plage, now))}</span><i aria-hidden="true">▾</i></button>
       <button type="button" class="kd-per-fl" onclick="perPas('${cible}',1)"${apres ? "" : " disabled"} title="Période suivante" aria-label="Période suivante">›</button>
       ${menu}
     </div>`;

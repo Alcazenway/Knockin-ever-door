@@ -4047,6 +4047,13 @@ body:has(#modal-overlay.show) .kd-add-menu, body:has(#crm-panel.open) .kd-add-me
 .kd-per-perso-l input { flex: 1; min-width: 0; min-height: 36px; padding: .25rem .4rem; border: 1px solid #D0D5DD; border-radius: 8px; font: inherit; font-size: .82rem; color: var(--text); }
 .kd-per-perso-l input[aria-invalid=true] { border-color: #D92D20; }
 .kd-per-ok { min-height: 36px; padding: 0 .75rem; border: 0; border-radius: 8px; background: var(--primary); color: #fff; font: inherit; font-size: .82rem; font-weight: 600; cursor: pointer; }
+/* 1.52 : 7 jours glissants, menu de 16 lignes → hauteur bornée et défilement interne ; ligne active teintée. */
+.kd-per-menu { max-height: calc(100vh - 9rem); max-height: calc(100dvh - 9rem); overflow-y: auto; overscroll-behavior: contain; }
+.kd-per-it > span:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kd-per-dt { flex-shrink: 0; white-space: nowrap; font-variant-numeric: tabular-nums; color: #475467; }
+.kd-per-it.on { background: #EFF4FF; color: var(--primary); }
+.kd-per-it.on:hover, .kd-per-it.on:focus-visible { background: #E4ECFF; }
+.kd-per-it.on .kd-per-dt { color: var(--primary); }
 
 /* ── 1.50 : Bilan en indicateurs et graphiques ── */
 .kd-bl150 { display: grid; gap: 1rem; }
@@ -4104,11 +4111,21 @@ body:has(#modal-overlay.show) .kd-add-menu, body:has(#crm-panel.open) .kd-add-me
 @media (max-width: 900px) {
   .kd-tdb-tete:has(.kd-per) { justify-content: stretch; padding: 0 1rem; }
   .kd-per { width: 100%; }
-  .kd-per-btn { flex: 1; min-width: 0; justify-content: center; }
-  .kd-per-dates { display: none; }
-  .kd-per-menu { position: fixed; left: 0; right: 0; bottom: 0; top: auto; width: auto; border-radius: 18px 18px 0 0; padding: .6rem .6rem calc(.8rem + env(safe-area-inset-bottom)); }
+  .kd-per-btn { flex: 1; min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "ic nom fl" "ic dt fl";
+    column-gap: .5rem; height: auto; min-height: 44px; padding: .25rem .75rem; line-height: 1.2; text-align: center; }
+  .kd-per-btn > span:first-child { grid-area: ic; }
+  .kd-per-btn b { grid-area: nom; overflow: hidden; text-overflow: ellipsis; }
+  .kd-per-btn i { grid-area: fl; }
+  .kd-per-dates { grid-area: dt; display: block; font-size: .78rem; overflow: hidden; text-overflow: ellipsis; }
+  .kd-per-menu { position: fixed; left: 0; right: 0; bottom: 0; top: auto; width: auto; border-radius: 18px 18px 0 0; padding: .6rem .6rem calc(.8rem + env(safe-area-inset-bottom));
+    max-height: calc(100vh - 2.5rem); max-height: calc(100dvh - 2.5rem); }
   .kd-per-fond { background: rgba(15,23,42,.35); }
-  .kd-per-it { min-height: 44px; }
+  .kd-per-it { min-height: 44px; font-size: 1rem; }
+  .kd-per-dt { font-size: .875rem; }
+  .kd-per-perso-t { font-size: .875rem; }
+  .kd-per-perso-l { flex-wrap: wrap; }
+  .kd-per-perso-l input { flex: 1 1 8rem; min-height: 44px; font-size: 1rem; }
+  .kd-per-ok { flex: 1 0 auto; min-height: 44px; min-width: 44px; font-size: .95rem; }
   .kd-kpis { grid-template-columns: 1fr 1fr; gap: .6rem; }
   .kd-kpi { padding: .8rem .9rem; }
   .kd-kpi-val { font-size: 1.7rem; }
