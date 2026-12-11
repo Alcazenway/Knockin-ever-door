@@ -1679,7 +1679,10 @@ function crmOpenDossier(key, focusId, candId) {
     if (candId || focusId) {
       window._tdbSel = candId || focusId;
       window._tdbEvt = focusId && focusId !== candId ? focusId : null;
-      if (window._simpleEcran !== "aujourdhui") navigate("aujourdhui");
+      if (window._simpleEcran !== "aujourdhui") {
+        window._tdbPeriodeAvantOffre = { periode: window._actPeriode, plage: window._actPlage };
+        navigate("aujourdhui?cat=" + (candId ? "envoyees" : "realisees") + "&periode=tout&temporaire=1&sel=" + encodeURIComponent(candId || focusId) + (window._tdbEvt ? "&evt=" + encodeURIComponent(window._tdbEvt) : ""));
+      }
       else _simpleRenderAujourdhui();
     } else entOuvrir(key);
     return;
@@ -2021,7 +2024,7 @@ async function crmEchangeSave() {
       channel:      choix.channel,
       scheduled_at: quand.toISOString(),
       // Un échange daté dans le futur reste planifié ; daté dans le passé, il est fait.
-      status:       F.fait ? "done" : quand > new Date() ? "scheduled" : "done",
+      status:       F.itemId && _crmGet(F.itemId).statut === "cancelled" ? "cancelled" : F.fait ? "done" : quand > new Date() ? "scheduled" : "done",
       result:       F.res || (issue ? { positive: "positif", refus: "negatif" }[issue] || "info" : null),
       notes:        notes || null,
       job_url:      choix.key === "candidature" ? (url || null) : null,
