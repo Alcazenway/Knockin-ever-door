@@ -3023,7 +3023,7 @@ function _tdbVignette(i, ctx) {
     const st = ctx.statut;
     if (st) lignes.push(["Statut", `<span class="kd-f-chip kd-f-st-${st.k}">${st.i} ${esc(st.l)}</span>`]);
     ["CV envoyé", "Lettre de motivation"].forEach(l => { const v = get(l); if (v) lignes.push([l, /\.(pdf|docx?|odt)$/i.test(v) ? `<span class="kd-f-fichier">📄 ${esc(v)}</span>` : esc(v)]); });
-    N.champs.filter(([l]) => !["Offre", "Source", "Destinataire", "Envoyée par", "CV envoyé", "Lettre de motivation"].includes(l))
+    N.champs.filter(([l]) => !["Date d'envoi", "Offre", "Source", "Destinataire", "Envoyée par", "CV envoyé", "Lettre de motivation"].includes(l))
       .forEach(([l, v]) => lignes.push([l, l === "Preuve d'envoi" ? `<span class="kd-f-ok">${esc(v)}</span>` : esc(v)]));
     if (N.lettre) texte = ["Lettre envoyée", N.lettre];
     else if (crmTexteLisible(N.reste)) texte = ["Notes", crmTexteLisible(N.reste)];
@@ -3032,6 +3032,7 @@ function _tdbVignette(i, ctx) {
     if (E.sens) lignes.push(["Sens", esc(E.sens === "Rendez-vous" ? "Rendez-vous" : E.sens === "Entrant" ? "Entrant — ils m'ont contacté" : "Sortant — j'ai contacté")]);
     if (i.qui) lignes.push(["Avec", esc(i.qui)]);
     if (i.src === "task") lignes.push(["État", i.bucket === "todo" ? (i.date && i.date < new Date() ? "À faire · en retard" : "À faire") : "Fait"]);
+    if (i.src === "appt" && i.statut === "cancelled") lignes.push(["État", "Annulé"]);
     const res = i.resultat && CRM_RESULTAT[i.resultat];
     if (res) lignes.push(["Résultat", `${res.emoji} ${esc(res.label)}`]);
     if (r.next_step) lignes.push(["Et après ?", esc(r.next_step)]);
@@ -3126,7 +3127,7 @@ function _tdbFiche(it) {
   const evt = i => {
     const k = crmEvtCle(i), E = CRM_EVT[k];
     const todo = i.bucket === "todo", retard = todo && i.date && i.date < new Date();
-    const titre = todo && i.src === "task" ? _simpleTitreAccueil(i) || E.t : E.t;
+    const titre = i.statut === "cancelled" ? "Rendez-vous annulé" : todo && i.src === "task" ? _simpleTitreAccueil(i) || E.t : E.t;
     return `<li class="kd-f-ev kd-f-${E.c}" onclick="tdbEvt('${esc(i.id)}')" onkeydown="if(event.key==='Enter')tdbEvt('${esc(i.id)}')" tabindex="0" title="Voir le détail">
         <span class="kd-f-ei" aria-hidden="true">${E.i}</span>
         <span class="kd-f-et">${esc(titre)}</span>
