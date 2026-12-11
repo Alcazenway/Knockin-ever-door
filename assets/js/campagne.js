@@ -277,9 +277,9 @@
     positive:     { label: "Positive",           humaine: true,  couleur: "#16a34a", desc: "Entretien, appel ou suite proposée." },
     refus:        { label: "Refus explicite",    humaine: true,  couleur: "#dc2626", desc: "On te dit clairement non." },
     redirection:  { label: "Redirection",        humaine: true,  couleur: "#2563eb", desc: "On te demande de postuler ailleurs." },
-    accuse_auto:  { label: "Accusé de réception", humaine: false, couleur: "#94a3b8", desc: "Simple accusé de réception (robot ou réponse type), sans avis sur la candidature ; Ghosté après 30 jours sans réponse humaine." },
+    accuse_auto:  { label: "Accusé de réception", humaine: false, couleur: "#94a3b8", desc: "Simple accusé de réception (robot ou réponse type), sans avis sur la candidature ; Sans réponse après 30 jours sans retour humain." },
     en_attente:   { label: "En attente",         humaine: false, couleur: "#f59e0b", desc: "Pas de réponse, envoi de moins de 30 jours." },
-    ignoree:      { label: "Ghosté",             humaine: false, couleur: "#db2777", desc: "Aucune réponse humaine 30 jours après (accusé automatique compris)." },
+    ignoree:      { label: "Sans réponse depuis plus de 30 jours",             humaine: false, couleur: "#db2777", desc: "Aucune réponse humaine 30 jours après (accusé automatique compris)." },
     non_delivree: { label: "Non délivrée",       humaine: false, couleur: "#64748b", desc: "Le mail n'est jamais arrivé." },
   };
   const ISSUES_STOCKEES = ["positive", "refus", "redirection", "accuse_auto", "non_delivree"];

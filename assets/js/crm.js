@@ -1524,11 +1524,12 @@ async function crmSupprimer(id) {
 }
 
 function crmDelaiSuppression(titre) {
+  window._crmSuppressionAnnulee = false;
   return new Promise(resolve => {
     showModal(`<div class="crm-form" id="crm-suppression-attente"><h2>Suppression prévue</h2><p>« ${_crmEsc(titre)} » sera supprimé dans 10 secondes.</p><button class="btn btn-secondary" id="crm-annuler-suppression">Annuler la suppression</button></div>`);
     const host = document.getElementById("crm-suppression-attente");
     const timer = setTimeout(() => { const actif = !!host && host.isConnected; if (actif) closeModal(); resolve(actif); }, 10000);
-    document.getElementById("crm-annuler-suppression").onclick = () => { clearTimeout(timer); closeModal(); resolve(false); showToast("Suppression annulée"); };
+    document.getElementById("crm-annuler-suppression").onclick = () => { window._crmSuppressionAnnulee = true; clearTimeout(timer); closeModal(); resolve(false); showToast("Suppression annulée"); };
   });
 }
 
@@ -1664,10 +1665,14 @@ function crmOuvrirCandidature(candId, focusId) {
 
 // Rouvre la fiche affichée (entreprise ou candidature) après une écriture.
 function _crmRouvrirFiche() {
-  if (!window._crmDossier) return;
-  const c = window._crmCandFiche;
-  if (c && window._crm && window._crm.itemById.get(c)) crmOpenDossier(window._crmDossier, null, c);
-  else crmOpenDossier(window._crmDossier);
+  // Les anciennes clés du panneau ne doivent jamais reprendre la navigation.
+  window._crmDossier = null;
+  window._crmCandFiche = null;
+  const ecran = window._simpleEcran;
+  const sel = ecran === "aujourdhui" ? window._tdbSel : ecran === "entreprises" ? window._entSel : null;
+  if (!sel || !document.getElementById("kd-tdb-fiche")) return;
+  window._tdbFicheAffichee = sel;
+  _tdbRedessinerFiche(false);
 }
 
 // 1.46 : contenu de la fiche (entreprise ou candidature), commun au panneau latéral et à la 3ᵉ colonne du tableau de bord.
@@ -2106,8 +2111,14 @@ async function _crmEnregistrerIssue(candId, companyId, quand, issue, canal) {
 
 // Supprimer depuis le formulaire ouvert (ferme la modale d'abord).
 async function crmSupprimerDepuisForm(id) {
+  const corps = document.getElementById("modal-body");
+  const brouillon = corps ? Array.from(corps.childNodes) : [];
   closeModal();
   await crmSupprimer(id);
+  if (window._crmSuppressionAnnulee && brouillon.length) {
+    showModal("");
+    document.getElementById("modal-body").replaceChildren(...brouillon);
+  }
 }
 
 // ================================================================
@@ -2146,6 +2157,7 @@ function crmActionForm(dossierKey, itemId, opts = {}) {
 
       <label for="crm-a-societe">Pour quelle entreprise <span class="crm-opt">(facultatif)</span></label>
       <input type="text" id="crm-a-societe" list="crm-societes-a" autocomplete="off"
+             ${edition && it.companyId ? "readonly" : ""}
              value="${_crmEsc(it ? it.company : (d ? d.nom : (opts.company || "")))}" placeholder="Nom de l'entreprise">
       <datalist id="crm-societes-a">
         ${S.companies.slice(0, 800).map(c => `<option value="${_crmEsc(c.name)}"></option>`).join("")}
@@ -2180,7 +2192,9 @@ async function crmActionSave(itemId) {
   const btn   = document.getElementById("crm-a-save");
   if (btn) { btn.disabled = true; btn.textContent = "Enregistrement…"; }
   try {
-    const companyId = nom ? await _crmEnsureCompany(nom, null, _crmVal("crm-a-ville")) : null;
+    const avantAction = itemId ? _crmGet(itemId) : null;
+    const companyAvant = avantAction && avantAction.companyId;
+    const companyId = companyAvant || (nom ? await _crmEnsureCompany(nom, null, _crmVal("crm-a-ville")) : null);
     const champs = {
       company_id: companyId, title: titre, due_date: quand.toISOString(),
       notes: notes || null,
@@ -2787,8 +2801,8 @@ function crmTdbCategories(items, periode = "semaine", now = new Date(), plage = 
   const lots = A.lots.filter(l => l.type !== "candidature");
   return {
     A, lots, chiffres,
-    listes: { afaire: todo, prochains: items.filter(i => !i._copie && _crmEstEntretienEmployeur(i) && i.bucket === "todo" && !["cancelled", "rescheduled"].includes(i.statut)).sort((a,b) => (a.date || 9e15) - (b.date || 9e15)), realisees: [].concat(...lots.map(l => l.items)),
-              envoyees: cands, attente: de("attente"), reponse: chiffres.reponses, entretien: chiffres.entretiens, closes: de("closes") },
+    listes: { afaire: todo, prochains: todo.filter(i => !i._copie && _crmEstEntretienEmployeur(i) && !["cancelled", "rescheduled"].includes(i.statut)).sort((a,b) => (a.date || 9e15) - (b.date || 9e15)), realisees: [].concat(...lots.map(l => l.items)),
+              envoyees: cands, attente: de("attente"), reponse: de("reponse"), entretien: de("entretien"), closes: de("closes") },
   };
 }
 
@@ -3764,7 +3778,7 @@ function crmVoirActivite(itemId) {
   if (it.dossier && it.dossier !== CRM_SANS_DOSSIER && S.dossierByKey.get(it.dossier)) { crmOpenDossier(it.dossier, it.id); return; }
   if (it.src === "appt") { crmEchangeForm(null, it.id); return; }
   if (it.src === "task") { crmActionForm(null, it.id); return; }
-  window._crmTab = "done"; navigate("suivi");
+  navigate("aujourdhui?cat=realisees&periode=tout");
 }
 
 // Compatibilité (anciens appels) : choisir une période du tableau de bord.
@@ -4008,6 +4022,14 @@ function _simpleRenderEntreprises() {
 function crmRelancer(candId) {
   const c = _crmGet(candId);
   if (!c || c.legacy || crmTdbEtape(c) !== "attente") return;
+  const existante = window._crm.items.find(i => i.src === "task" && !i.legacy && !i._copie
+    && i.bucket === "todo" && (i.candId === c.id || (i.raw && i.raw.appointment_id === _crmRawId(c.id)))
+    && (/^relanc/.test(_crmNorm(i.titre)) || (i.raw && i.raw.task_type === "relance")));
+  if (existante) {
+    showToast("Une relance est déjà prévue : vous pouvez la modifier.");
+    crmActionForm(existante.dossier || c.dossier, existante.id);
+    return;
+  }
   crmActionForm(c.dossier, null, { candidature: c.id, titre: "Relancer la candidature", company: c.company });
 }
 
@@ -4088,7 +4110,6 @@ async function renderReglages(userId) {
           <a class="btn btn-ghost btn-sm" href="#scan" onclick="event.preventDefault();navigate('scan')">🔎 Offres</a>
           <a class="btn btn-ghost btn-sm" href="#calendar" onclick="event.preventDefault();navigate('calendar')">📅 Agenda</a>
           <a class="btn btn-ghost btn-sm" href="#settings" onclick="event.preventDefault();navigate('settings')">🛠 Paramètres complets</a>
-          <a class="btn btn-ghost btn-sm" href="#suivi" onclick="event.preventDefault();navigate('suivi')">📌 Liste détaillée « Mon suivi »</a>
         </div>
       </div>
     </div>`;
@@ -4151,7 +4172,7 @@ const CRM_ISSUES_SECOURS = {
   redirection: { label: "Redirection", humaine: true, couleur: "#2563eb", desc: "" },
   accuse_auto: { label: "Accusé de réception", humaine: false, couleur: "#94a3b8", desc: "" },
   en_attente: { label: "En attente", humaine: false, couleur: "#f59e0b", desc: "" },
-  ignoree: { label: "Ghosté", humaine: false, couleur: "#db2777", desc: "" },
+  ignoree: { label: "Sans réponse depuis plus de 30 jours", humaine: false, couleur: "#db2777", desc: "" },
   non_delivree: { label: "Non délivrée", humaine: false, couleur: "#64748b", desc: "" },
 };
 function _crmCampagne() { return typeof Campagne !== "undefined" ? Campagne : null; }
