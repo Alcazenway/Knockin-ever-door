@@ -4,19 +4,22 @@
 // Une vue = une adresse : #page[/sous-vue][?filtres][&fiche=<dossier>]
 //   #bilan                      Bilan
 //   #bilan/ignoree              Liste derrière un chiffre du Bilan, même période (« Bilan › Ghosté »)
-//   #candidatures?statut=refus&q=sete
-//   #entreprises?filtre=all&fiche=c%3A<id>   fiche ouverte par-dessus la liste
+//   #aujourdhui?cat=attente&periode=tout&sel=appt%3A<id>   catégorie, période et candidature choisies
+//   #entreprises?cat=cours&sel=c%3A<id>                   catégorie et entreprise choisies
+//   #candidatures?statut=refus  (ancien lien 1.25-1.48) → tableau de bord, catégorie équivalente
 // Le bouton Retour du navigateur et le geste Retour d'Android remontent ces vues ;
 // filtres et défilement sont rétablis. Code commun navigateur + Node (tests).
 
-const NAV_RACINES = ["aujourdhui", "candidatures", "entreprises", "bilan", "reglages"];
+const NAV_RACINES = ["aujourdhui", "entreprises", "bilan", "reglages"];
+// 1.49 : la page Candidatures vit dans le tableau de bord ; ses anciens filtres → étape équivalente.
+const NAV_CAND_ETAPE = { envoyee: "attente", reponse: "reponse", entretien: "entretien", refus: "closes", sans_suite: "closes", embauche: "closes" };
 const NAV_LIBELLES = {
   aujourdhui: "Tableau de bord", candidatures: "Candidatures", entreprises: "Entreprises",
-  bilan: "Bilan", reglages: "Réglages",
-  suivi: "Mon suivi", scan: "Offres", calendar: "Agenda", settings: "Paramètres", import: "Import", inbox: "Boîte de réception",
+  bilan: "Bilan", reglages: "Réglages", recherche: "Recherche",
+  suivi: "Mon suivi", scan: "Offres", calendar: "Agenda", settings: "Paramètres",
 };
 // Anciens écrans : rangés sous Réglages.
-const NAV_PARENT = { suivi: "reglages", scan: "reglages", calendar: "reglages", settings: "reglages", import: "reglages", inbox: "reglages" };
+const NAV_PARENT = { suivi: "reglages", scan: "reglages", calendar: "reglages", settings: "reglages" };
 
 // « #bilan/ignoree?q=x&fiche=c:1 » → { page, sous, params, fiche }
 function navAnalyser(adresse) {
@@ -36,6 +39,12 @@ function navAnalyser(adresse) {
   const fiche = params.fiche || "";
   delete params.fiche;
   if (!NAV_LIBELLES[page]) return { page: "aujourdhui", sous: "", params: {}, fiche: "" };   // lien inconnu ou ancien : accueil
+  if (page === "suivi") return { page: "aujourdhui", sous: "", params: {}, fiche: "" };
+  if (page === "candidatures") {
+    const p = { cat: NAV_CAND_ETAPE[params.statut] || "envoyees", periode: "tout" };
+    if (params.q) p.q = params.q;
+    return { page: "aujourdhui", sous: "", params: p, fiche };
+  }
   return { page, sous: reste.map(x => { try { return decodeURIComponent(x); } catch (e) { return x; } }).join("/"), params, fiche };
 }
 
@@ -66,7 +75,6 @@ function navParent(r) {
 // 1.40 : toute sous-vue du Bilan (#bilan/<clé>) est la liste derrière un chiffre, sur la période du Bilan
 // (#bilan/ignoree, #bilan/ft-conseiller, #bilan/temps-web…) ; plus de renvoi vers la page Candidatures.
 function navEstListeBilan(sous) { return !!String(sous || ""); }
-function _navEstCandBilan(r) { return r.page === "bilan" && !!r.sous && !navEstListeBilan(r.sous); }
 
 function _navLibelleIssue(k) {
   if (typeof crmBilanLibelle === "function" && crmBilanLibelle(k)) return crmBilanLibelle(k);
@@ -94,29 +102,49 @@ function navFil(r) {
 function navAppliquer(r) {
   if (typeof window === "undefined") return;
   window._bilanListe = r.page === "bilan" && navEstListeBilan(r.sous) ? r.sous : "";
-  if (r.page === "candidatures" || _navEstCandBilan(r)) {
-    window._candIssue  = r.page === "bilan" ? r.sous : (r.params.issue || "");
-    window._candFiltre = r.params.statut || "all";
-    window._candQuery  = r.params.q || "";
-    window._candLimite = 200;
+  const p = r.params || {};
+  if (r.page === "aujourdhui") {
+    window._tdbQuery = p.q || "";
+    window._tdbCat = p.cat || "afaire";
+    window._tdbSel = p.sel || null;
+    window._tdbEvt = p.evt || null;
+    if (p.periode) window._actPeriode = p.periode;
+    if (p.du && p.au) window._actPlage = { debut: p.du, fin: p.au };
+    if (p.sel) window._tdbSel = p.sel;
+  } else if (r.page === "bilan") {
+    if (p.periode) window._bilanPeriode = p.periode;
+    if (p.du && p.au) window._bilanPlage = { debut: p.du, fin: p.au };
   } else if (r.page === "entreprises") {
-    window._entFiltre = r.params.filtre || "vivant";
-    window._entQuery  = r.params.q || "";
+    window._tdbQuery = p.q || "";
+    window._entCat = p.cat || window._entCat || "cours";
+    window._entSel = p.sel ? "d:" + p.sel : null;
+    window._tdbEvt = p.evt || null;
+    if (p.periode) { window._entPeriode = p.periode; window._entPlage = p.du && p.au ? { debut: p.du, fin: p.au } : null; }   // 1.50
   }
 }
 
 // Adresse correspondant à l'état courant d'une liste (appelée quand un filtre change).
 function navDepuisEtat(r) {
   const n = { page: r.page, sous: r.sous, params: {}, fiche: r.fiche };
-  if (r.page === "candidatures" || _navEstCandBilan(r)) {
-    if (r.page === "bilan" && window._candIssue !== r.sous) { n.page = "candidatures"; n.sous = ""; }
-    if (n.page === "candidatures" && window._candIssue) n.params.issue = window._candIssue;
-    if (window._candFiltre && window._candFiltre !== "all") n.params.statut = window._candFiltre;
-    if (window._candQuery) n.params.q = window._candQuery;
+  if (r.page === "aujourdhui") {
+    if (r.params.temporaire) n.params.temporaire = r.params.temporaire;
+    if (window._tdbCat) n.params.cat = window._tdbCat;
+    if (window._actPeriode) n.params.periode = window._actPeriode;
+    if (window._tdbQuery) n.params.q = window._tdbQuery;
+    if (window._tdbSel) n.params.sel = window._tdbSel;
+    if (window._tdbEvt) n.params.evt = window._tdbEvt;
+    if (window._actPeriode === "plage" && window._actPlage) { n.params.du = window._actPlage.debut; n.params.au = window._actPlage.fin; }
   } else if (r.page === "entreprises") {
-    if (window._entFiltre && window._entFiltre !== "vivant") n.params.filtre = window._entFiltre;
-    if (window._entQuery) n.params.q = window._entQuery;
-  } else n.params = { ...r.params };
+    if (window._entSel) n.params.sel = window._entSel.replace(/^d:/, "");
+    if (window._tdbEvt) n.params.evt = window._tdbEvt;
+    if (window._entCat && window._entCat !== "cours") n.params.cat = window._entCat;
+    if (window._entPeriode) n.params.periode = window._entPeriode;
+    if (window._entPeriode === "plage" && window._entPlage) { n.params.du = window._entPlage.debut; n.params.au = window._entPlage.fin; }
+    if (window._tdbQuery) n.params.q = window._tdbQuery;
+  } else if (r.page === "bilan") {
+    if (window._bilanPeriode) n.params.periode = window._bilanPeriode;
+    if (window._bilanPeriode === "plage" && window._bilanPlage) { n.params.du = window._bilanPlage.debut; n.params.au = window._bilanPlage.fin; }
+  } else if (r.page !== "aujourdhui") n.params = { ...r.params };
   return n;
 }
 
@@ -163,12 +191,19 @@ async function navAller(adresse, remplacer) {
 // Dessine la vue r (sans toucher à l'historique), puis rétablit défilement et fiche.
 async function navAfficher(r, defil) {
   const ancienne = window._navRoute;
+  if (ancienne && ancienne.params.temporaire && !r.params.temporaire && window._tdbPeriodeAvantOffre) {
+    window._actPeriode = window._tdbPeriodeAvantOffre.periode;
+    window._actPlage = window._tdbPeriodeAvantOffre.plage;
+    window._tdbPeriodeAvantOffre = null;
+  }
   window._navRoute = r;
+  // 1.49 : ancien lien (#candidatures…) ou page inconnue → l'adresse affichée devient la forme actuelle.
+  const brut = String(location.hash || "").replace(/^#/, "").split(/[?/]/)[0];
+  if (brut && brut !== r.page) { try { history.replaceState(_navEtat(), "", navAdresse(r)); } catch (e) {} }
   if (typeof crmCloseDossier === "function" && document.getElementById("crm-panel")?.classList.contains("open")) crmCloseDossier();
   navAppliquer(r);
-  const ecran = _navEstCandBilan(r) ? "candidatures" : r.page;
-  currentPage = ecran;
-  await renderPage(ecran);
+  currentPage = r.page;
+  await renderPage(r.page);
   if (window._navRoute !== r) return;      // une autre navigation est passée entre-temps
   updateNavActive(r.page);
   navDecorer(r);
@@ -240,7 +275,11 @@ function navSynchroniser() {
   const avant = navAdresse(r), apres = navAdresse(n);
   if (avant === apres) return;
   window._navRoute = n;
-  try { history.replaceState(_navEtat(), "", apres); } catch (e) {}
+  try {
+    const ouverture = (n.params.sel && !r.params.sel) || (n.params.evt && !r.params.evt);
+    if (ouverture) { const de = location.hash; _navMemoriser(); history.pushState({ n: (_navEtat().n || 0) + 1, de }, "", apres); }
+    else history.replaceState(_navEtat(), "", apres);
+  } catch (e) {}
   if (navFil(n).length !== navFil(r).length || n.page !== r.page) { updateNavActive(n.page); navDecorer(n); }
 }
 

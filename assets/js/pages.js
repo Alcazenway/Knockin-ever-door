@@ -1389,9 +1389,7 @@ function _renderOffresUI(userId, offers, listEl, filtersEl) {
       const cardClick = o.url ? `onclick="window.open('${escapeHtml(o.url)}','_blank','noopener')"` : "";
       const cardCursor = o.url ? "cursor:pointer" : "";
       // Onglet "Candidater" : action à réaliser = postuler (atelier CV + lettre) → page Candidatures
-      const sentBtn = activeFilter === "applied"
-        ? `<button class="off-apply-btn" onclick="event.stopPropagation();offrePostuler('${o.id}','${userId}')">✉️ Postuler</button>`
-        : "";
+      const sentBtn = ""; // Les candidatures se créent depuis le formulaire CRM.
       return `
         <div id="off-card-${o.id}" class="card off-offer-card${isChecked ? ' off-card-selected' : ''}" style="position:relative;padding:0.85rem 0.85rem 0.85rem 2.8rem;margin-bottom:0.6rem;${cardCursor}" ${cardClick}>
           <label style="position:absolute;left:0;top:0;bottom:0;width:2.8rem;cursor:pointer;display:flex;align-items:center;justify-content:center" onclick="event.stopPropagation()">
@@ -3651,6 +3649,11 @@ async function _icsImportFile(input, userId) {
   renderCalendar(userId);
 }
 
+async function calendarNouveauRdv(userId) {
+  try { await crmLoad(userId); crmEchangeForm(null, null, { canal: "entretien" }); }
+  catch (_) { showToast("Impossible de charger le rendez-vous. Réessayez.", "error"); }
+}
+
 async function renderCalendar(userId) {
   const main = document.getElementById("main-content");
   main.innerHTML = `
@@ -3658,10 +3661,10 @@ async function renderCalendar(userId) {
       <h1>📅 Agenda</h1>
       <div style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center">
         <input type="file" id="ics-file-input" accept=".ics,text/calendar" style="display:none" onchange="_icsImportFile(this,'${userId}')">
-        <button class="btn btn-secondary btn-sm" onclick="syncGoogleCalendar('${userId}')" title="Synchroniser dans les deux sens avec votre agenda Google « Knockin Every Door »">🔄 Synchroniser Google</button>
-        <button class="btn btn-secondary btn-sm" onclick="nettoyerDoublonsGoogle('${userId}')" title="Supprimer les événements en double dans votre agenda Google">🧹 Doublons Google</button>
+        ${CONFIG.GOOGLE_SYNC_ACTIF ? `<button class="btn btn-secondary btn-sm" onclick="syncGoogleCalendar('${userId}')" title="Synchroniser dans les deux sens avec votre agenda Google « Knockin Every Door »">🔄 Synchroniser Google</button>
+        <button class="btn btn-secondary btn-sm" onclick="nettoyerDoublonsGoogle('${userId}')" title="Supprimer les événements en double dans votre agenda Google">🧹 Doublons Google</button>` : ""}
         <button class="btn btn-secondary btn-sm" onclick="document.getElementById('ics-file-input').click()" title="Importer un rendez-vous depuis un fichier .ics (France Travail, Google, Outlook…)">📥 Importer un RDV (.ics)</button>
-        <button class="btn btn-primary btn-sm" onclick="crmNouvelEchange()">＋ Nouveau RDV</button>
+        <button class="btn btn-primary btn-sm" onclick="calendarNouveauRdv('${userId}')">＋ Nouveau RDV</button>
       </div>
     </div>
     <div id="cal-filter-bar" style="display:flex;gap:0.4rem;margin-bottom:0.85rem;flex-wrap:wrap"></div>

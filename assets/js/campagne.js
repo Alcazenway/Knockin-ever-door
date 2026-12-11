@@ -24,7 +24,7 @@
 
   // Statuts d'une candidature (colonne appointments.cand_status).
   const STATUTS = {
-    envoyee:    { emoji: "📤", label: "En cours",   css: "env" },
+    envoyee:    { emoji: "📤", label: "Sans réponse",   css: "env" },
     reponse:    { emoji: "📩", label: "Réponse",    css: "rep" },
     entretien:  { emoji: "🤝", label: "Entretien",  css: "ent" },
     refus:      { emoji: "❌", label: "Refus",      css: "ref" },
@@ -231,9 +231,10 @@
       if (Object.keys(maj).length) { await db.majEntreprise(soc.id, maj); Object.assign(soc, maj); }
     }
 
-    const notes = ["Candidature spontanée — campagne Poussan",
-                   e.lot ? "lot " + e.lot : "", e.email ? "envoyée à " + e.email : ""]
-                  .filter(Boolean).join(" · ");
+    // 1.50 : texte lisible seulement ; le numéro de lot va dans la traçabilité (masquée à l'écran).
+    const notes = ["Candidature spontanée — campagne Poussan", e.email ? "envoyée à " + e.email : ""]
+                  .filter(Boolean).join(" · ")
+                  + (e.lot ? "\n\n--- traçabilité ---\nlot=" + e.lot : "");
     const cand = await db.creerCandidature({
       company_id: soc.id,
       title: e.poste ? "Candidature spontanée — " + e.poste : "Candidature spontanée",
@@ -306,12 +307,22 @@
   // Issue déduite des données existantes (sans la bascule En attente / Ghosté).
   // a = ligne appointments ; ctx.entretienApres = un entretien employeur a eu lieu après l'envoi.
   // Renvoie { issue, canal, regle } ou { issue: null } si personne n'a répondu.
+  // 1.47 : lignes écrites par l'outil d'envoi (« Clé=valeur », « Envoyée le … via le formulaire … », « Lettre collée … ») :
+  // elles décrivent l'envoi, jamais une réponse (« formulaire » y faisait croire à une redirection).
+  // 1.48 : aussi le format lisible des envois (docs/FORMAT_FICHE_ENVOI.md) : rubriques « Libellé : valeur »,
+  // texte de la lettre envoyée et bloc de traçabilité — rien de tout cela n'est une réponse.
+  const LIGNE_MACHINE = /^\s*([^=\n]{1,40}=|envoy[ée]e le \d{4}-|lettre coll[ée]e|(offre|source|destinataire|envoy[ée]e par|cv envoy[ée]|lettre de motivation|preuve d'envoi|date d'envoi) : )/i;
+  function texteHumain(t) {
+    const avant = String(t || "").split(/\n\s*(?:lettre envoy[ée]e\s*:|--- tra[çc]abilit[ée] ---)/i)[0];
+    return avant.split(/\r?\n/).filter(l => !LIGNE_MACHINE.test(l)).join("\n");
+  }
+
   function deduireIssue(a, ctx) {
     a = a || {}; ctx = ctx || {};
     if (ISSUES_STOCKEES.includes(a.cand_issue)) {
       return { issue: a.cand_issue, canal: CANAUX_REPONSE[a.cand_issue_canal] ? a.cand_issue_canal : null, regle: "issue enregistrée" };
     }
-    const t = String(a.notes || "") + " " + String(a.next_step || "");
+    const t = texteHumain(a.notes) + " " + String(a.next_step || "");
     if (/mailinblack|non d[ée]livr|d[ée]livrance non confirm|undeliver|mail delivery|adresse (rejet|invalide|inconnue)/i.test(t)) {
       return { issue: "non_delivree", canal: null, regle: "mail rejeté ou bloqué (notes)" };
     }
@@ -360,7 +371,7 @@
 
   return {
     IGNOREE_JOURS, ISSUES, ISSUES_STOCKEES, CANAUX_REPONSE,
-    joursDepuis, canalDepuisTexte, deduireIssue, issueCandidature, decompte,
+    joursDepuis, canalDepuisTexte, deduireIssue, issueCandidature, decompte, texteHumain,
     PLATEFORME, RELANCE_JOURS, STATUTS, STATUTS_CLOS,
     norm, lireCSV, lireDate, jourISO, dateRelance, lienGmail, statutDepuisTexte,
     versEnvoi, lignesEnvoyees, verifierEnvoi,

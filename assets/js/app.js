@@ -23,10 +23,11 @@ function navigate(page) {
 // Les anciennes routes (dashboard, pistes, candidatures, prospection…) ont été
 // retirées en v1.20 : elles retombent sur « Mon suivi » via le défaut de renderPage.
 // v1.25 : menu à 4 entrées. Les anciens écrans restent joignables (Réglages → Anciens écrans).
+// v1.49 : Candidatures est dans le tableau de bord (#candidatures → #aujourdhui, voir navigation.js).
 const NAV_PAGE_MAP = {
-  aujourdhui: "aujourdhui", candidatures: "candidatures", entreprises: "entreprises", bilan: "bilan", reglages: "reglages",
+  aujourdhui: "aujourdhui", entreprises: "entreprises", bilan: "bilan", reglages: "reglages",
   suivi: "aujourdhui", scan: "reglages", calendar: "reglages", settings: "reglages",
-  import: "reglages", inbox: "reglages",
+  recherche: "aujourdhui",
 };
 
 function updateNavActive(page) {
@@ -41,17 +42,68 @@ function renderPage(page) {
   const pa = document.getElementById("page-actions");
   if (pa) pa.innerHTML = "";
   switch (page) {
-    case "candidatures": return renderCandidatures(currentUser.id);
     case "entreprises":  return renderEntreprises(currentUser.id);
     case "bilan":        return renderBilan(currentUser.id);
     case "reglages":     return renderReglages(currentUser.id);
     // Anciens écrans, retirés du menu mais toujours joignables.
-    case "suivi":        return renderSuivi(currentUser.id);
+    case "suivi":        return renderAujourdhui(currentUser.id);
+    case "recherche":    return renderRecherche(currentUser.id);
     case "scan":         return renderOffres(currentUser.id);
     case "calendar":     return renderCalendar(currentUser.id);
     case "settings":     return renderSettings(currentUser.id);
     // « aujourdhui » et tout lien inconnu retombent sur l'accueil.
     default:             return renderAujourdhui(currentUser.id);
+  }
+}
+
+// Recherche sur toutes les entreprises et démarches, sans filtre de période.
+function rechercheResultats(S, texte) {
+  const norm = v => String(v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const mots = norm(texte).trim().split(/\s+/).filter(Boolean);
+  if (!mots.length) return [];
+  const trouve = v => mots.every(m => norm(v).includes(m));
+  const resultats = [];
+  (S.dossiers || []).forEach(d => {
+    if (trouve([d.nom, d.city].join(" "))) resultats.push({ type: "Entreprise", titre: d.nom, detail: d.city, entreprise: d.key });
+  });
+  (S.contacts || []).forEach(c => {
+    const nom = c.full_name || [c.first_name, c.last_name].filter(Boolean).join(" ");
+    const d = (S.dossiers || []).find(d => d.companyId === c.company_id);
+    if (trouve([nom, c.email, c.phone, c.linkedin, d && d.nom].join(" ")))
+      resultats.push({ type: "Contact", titre: nom, detail: [d && d.nom, c.email, c.phone].filter(Boolean).join(" · "), entreprise: d && d.key });
+  });
+  (S.items || []).filter(i => !i._copie).forEach(i => {
+    const note = typeof crmTexteLisible === "function" ? crmTexteLisible(i.raw && i.raw.notes || i.resume || "") : i.resume;
+    if (trouve([i.company, i.titre, i.resume, note].join(" ")))
+      resultats.push({ type: i.canal === "candidature" ? "Candidature" : "Échange", titre: i.titre || i.company || "Échange", detail: i.company, entreprise: i.dossier, item: i.id, candidature: i.candId });
+  });
+  return resultats;
+}
+
+async function renderRecherche(userId) {
+  if (!await _simpleOuvrir(userId, "recherche", "Recherche", "", "")) return;
+  const q = (window._navRoute && window._navRoute.params.q) || "";
+  const results = rechercheResultats(window._crm, q);
+  window._rechercheResultats = results;
+  document.getElementById("simple-root").innerHTML = `<form class="kd-recherche-form" onsubmit="event.preventDefault();navigate('recherche?q='+encodeURIComponent(this.elements.q.value))">
+    <label for="recherche-q">Entreprise, candidature, personne ou échange</label>
+    <div><input id="recherche-q" name="q" class="form-control" value="${_crmEsc(q)}" type="search"><button class="btn btn-primary">Rechercher</button></div></form>
+    <p>${results.length} résultat${results.length > 1 ? "s" : ""}</p>
+    <div class="kd-recherche-resultats">${results.map((r, n) => `<button type="button" class="card kd-recherche-resultat" onclick="rechercheOuvrir(${n})"><small>${_crmEsc(r.type)}</small><strong>${_crmEsc(r.titre)}</strong><span>${_crmEsc(r.detail || "")}</span></button>`).join("") || "<p>Aucun résultat.</p>"}</div>`;
+}
+
+function rechercheOuvrir(n) {
+  const r = (window._rechercheResultats || [])[n];
+  if (!r) return;
+  if (r.item) {
+    const id = r.candidature || r.item;
+    const it = window._crm.itemById.get(id);
+    const cat = it && it.canal === "candidature" ? "envoyees" : it && it.bucket === "todo" ? "afaire" : "realisees";
+    navigate("aujourdhui?cat=" + cat + "&periode=tout&sel=" + encodeURIComponent(id) + (r.item !== id ? "&evt=" + encodeURIComponent(r.item) : ""));
+  } else if (r.entreprise) {
+    const d = window._crm.dossierByKey.get(r.entreprise);
+    const cat = typeof crmEntCategorie === "function" ? crmEntCategorie(d) : "cours";
+    navigate("entreprises?cat=" + cat + "&periode=tout&sel=" + encodeURIComponent(r.entreprise));
   }
 }
 
@@ -411,11 +463,7 @@ document.getElementById("global-search-form")?.addEventListener("submit", (e) =>
   const input = document.getElementById("global-search-input");
   const query = (input?.value || "").trim();
   if (!query) return;
-  // Il n'y a plus de page de recherche dédiée : la recherche alimente « Mon suivi »,
-  // sur l'onglet Fait (c'est le geste « retrouver ce que j'ai fait »).
-  window._crmQuery = query;
-  window._crmTab   = "done";
-  navigate("suivi");
+  navigate("recherche?q=" + encodeURIComponent(query));
 });
 
 // Hamburger mobile

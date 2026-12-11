@@ -113,8 +113,26 @@ function _crmNorm(s) {
 }
 
 // Résumé d'une note sur une ligne.
+// 1.50 : texte affiché sans jargon d'agent — références Gmail/Orca, « item N », identifiants,
+// empreintes, chemins de fichiers et bloc de traçabilité. La base garde la traçabilité (masquée).
+const CRM_LIGNE_TECHNIQUE = /^\s*(id_envoi|sha-?256[^=:]*|gmail id|fil gmail|message-id|lettre|cv|offre|poste|source|destinataire|r[ée]f[ée]rence priv[ée]e|sources?)\s*[=]|^\s*(r[ée]f[ée]rence priv[ée]e|sources?)\s*:.*(https?:\/\/mail\.google|[a-z]:\\)/i;
+function crmTexteLisible(txt) {
+  return String(txt || "")
+    .split(/\n\s*--- tra[çc]abilit[ée] ---/i)[0]
+    .split(/\r?\n/).filter(l => !CRM_LIGNE_TECHNIQUE.test(l)).join("\n")
+    .replace(/\[(?:src|gmail|ft|id|orca)\b[^\]\n]*\]/gi, "")
+    .replace(/\[[^\]\n]*\b(?:item \d+|import du|ajout du|recoupement priv[ée]|home chat)[^\]\n]*\]/gi, "")
+    .replace(/\s*\([^()\n]*\b(?:orca|item \d+|home chat)\b[^()\n]*\)/gi, "")
+    .replace(/,?\s*(?:r[ée]f[ée]rence priv[ée]e|sources?)\s*:\s*[^\n]*?(?:https?:\/\/mail\.google|[a-z]:\\)[^\n]*/gi, "")
+    .replace(/https?:\/\/mail\.google\.com\/\S+/gi, "")
+    .replace(/[ \t]*·[ \t]*lot \d+\b/gi, "")
+    .replace(/(?:^|\s)(?:[a-z]:|\.\.)\\[^\n;]*?\.(?:pdf|docx?|odt|json|csv|txt)\b/gi, "")
+    .replace(/[ \t]+([.,)])/g, "$1").replace(/\(\s*\)/g, "").replace(/[ \t]{2,}/g, " ")
+    .split("\n").map(l => l.trim()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 function _crmResume(txt, max = 140) {
-  const t = String(txt || "").replace(/\s+/g, " ").trim();
+  const t = crmTexteLisible(txt).replace(/\s+/g, " ").trim();
   return t.length > max ? t.slice(0, max - 1) + "…" : t;
 }
 
@@ -370,7 +388,7 @@ async function crmLoad(userId, force = false) {
 // Elles restent en base jusqu'au nettoyage par sql/nettoyage_v1.32.0_relances.sql (non exécuté) ; les relances faites restent dans l'historique.
 function _crmTacheRelance(t) {
   return !!t && t.status !== "done"
-      && (t.task_type === "relance" || /^\s*relancer\b/i.test(t.title || ""));
+      && (t.task_type === "relance" || (t.task_type !== "autre" && /^\s*relancer\b/i.test(t.title || "")));
 }
 
 // 1.44 — Un historique par offre : rattache chaque élément à SA candidature, sur preuve seulement.
@@ -1253,7 +1271,7 @@ async function crmDefinirVille(dossierKey) {
     showToast("Entreprise située à " + ville.trim());
     await crmRefresh();
     crmOpenDossier("c:" + id);
-  } catch (e) { showToast("Échec : " + (e.message || e), "error"); }
+  } catch (e) { showToast("La modification a échoué. Réessayez.", "error"); }
 }
 
 // Retrouve la ville des entreprises qui n'en ont pas, à partir des offres scannées :
@@ -1296,7 +1314,7 @@ async function crmCompleterVilles() {
     if (ok) await crmRefresh();
   } catch (e) {
     dire("");
-    showToast("Échec : " + (e.message || e), "error");
+    showToast("La modification a échoué. Réessayez.", "error");
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = "📍 Compléter les villes manquantes"; }
   }
@@ -1344,8 +1362,8 @@ async function crmGeoZone() {
 
 // Bandeau du lieu dans la fiche entreprise : photo si Google la fournit,
 // sinon carte centrée sur l'adresse (Leaflet + OpenStreetMap, gratuit).
-async function _crmRemplirLieu(d) {
-  const zone = document.getElementById("crm-lieu");
+async function _crmRemplirLieu(d, zoneId = "crm-lieu") {
+  const zone = document.getElementById(zoneId);
   if (!zone || !d) return;
   const c = d.companyId && window._crm ? window._crm.companies.find(x => x.id === d.companyId) : null;
   const lieu = _crmLieuTexte(c, d.nom, d.city);
@@ -1458,8 +1476,7 @@ async function crmFait(id) {
   if (it.src === "appt") {
     // Un RDV encore à venir que l'on coche « fait » est ramené à maintenant : sinon il
     // resterait « planifié » et ne quitterait pas la liste À faire.
-    const futur = it.date && it.date > new Date();
-    crmEchangeForm(null, id, futur ? { date: new Date().toISOString() } : {});
+    crmEchangeForm(null, id, { fait: true });
     return;
   }
   if (it.src !== "task") { showToast("Cet élément vient de l'historique importé.", "error"); return; }
@@ -1469,8 +1486,7 @@ async function crmFait(id) {
     await crmLoad(window._crmUser, true);
     _crmRenderShell();
     _simpleRedessiner();
-    crmApres(it.dossier, it.company);
-  } catch (e) { showToast("Échec : " + (e.message || e), "error"); }
+  } catch (e) { showToast("La modification a échoué. Réessayez.", "error"); }
 }
 
 async function crmReporter(id, jours) {
@@ -1488,14 +1504,14 @@ async function crmReporter(id, jours) {
     } else { showToast("Élément d'historique : non modifiable.", "error"); return; }
     showToast("Reporté au " + _crmJour(base));
     await crmRefresh();
-  } catch (e) { showToast("Échec : " + (e.message || e), "error"); }
+  } catch (e) { showToast("La modification a échoué. Réessayez.", "error"); }
 }
 
 async function crmSupprimer(id) {
   const it = _crmGet(id);
   if (!it) return;
   if (it.legacy) { showToast("Élément d'historique : non supprimable ici.", "error"); return; }
-  if (!confirm("Supprimer « " + (it.titre || "cet élément") + " » ?")) return;
+  if (!await crmDelaiSuppression(it.titre || "cet échange")) return;
   try {
     if (it.src === "task") await deleteTask(_crmRawId(id));
     else if (it.src === "appt") {
@@ -1504,15 +1520,24 @@ async function crmSupprimer(id) {
     }
     showToast("Supprimé");
     await crmRefresh();
-  } catch (e) { showToast("Échec : " + (e.message || e), "error"); }
+  } catch (e) { showToast("La modification a échoué. Réessayez.", "error"); }
+}
+
+function crmDelaiSuppression(titre) {
+  return new Promise(resolve => {
+    showModal(`<div class="crm-form" id="crm-suppression-attente"><h2>Suppression prévue</h2><p>« ${_crmEsc(titre)} » sera supprimé dans 10 secondes.</p><button class="btn btn-secondary" id="crm-annuler-suppression">Annuler la suppression</button></div>`);
+    const host = document.getElementById("crm-suppression-attente");
+    const timer = setTimeout(() => { const actif = !!host && host.isConnected; if (actif) closeModal(); resolve(actif); }, 10000);
+    document.getElementById("crm-annuler-suppression").onclick = () => { clearTimeout(timer); closeModal(); resolve(false); showToast("Suppression annulée"); };
+  });
 }
 
 // ── Actions en masse ──────────────────────────────────────────
 async function crmBulk(action) {
   const ids = Array.from(window._crmSel);
   if (!ids.length) return;
-  if (action === "supprimer" && !confirm("Supprimer " + ids.length + " élément(s) ?")) return;
-  if (action === "classer" && !confirm("Classer " + ids.length + " dossier(s) sans suite ?")) return;
+  if (action === "supprimer" && !await crmDelaiSuppression(ids.length + " échanges ou actions")) return;
+  if (action === "classer" && !await _crmConfirmerChoix("Classer " + ids.length + " entreprises sans suite ?", "Classer")) return;
 
   let ok = 0, ko = 0;
   for (const id of ids) {
@@ -1568,6 +1593,36 @@ function _crmSociete(nom) {
   return window._crm.companies.find(c => _crmNorm(c.name) === cible) || null;
 }
 
+// Confirmation dans le formulaire, avant toute création.
+function _crmConfirmerCreation(message, proches = []) {
+  return new Promise(resolve => {
+    const host = document.querySelector('.crm-form');
+    if (!host) { resolve(false); return; }
+    const box = document.createElement('div');
+    box.className = 'crm-apres'; box.setAttribute('role', 'group');
+    const texte = document.createElement('p'); texte.textContent = message; box.appendChild(texte);
+    for (const c of proches) {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'btn btn-secondary';
+      b.textContent = 'Utiliser ' + c.name + (c.city ? ' · ' + c.city : '');
+      b.onclick = () => { box.remove(); resolve(c.id); }; box.appendChild(b);
+    }
+    for (const [label, value] of [['Créer', true], ['Revenir au formulaire', false]]) {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'btn btn-secondary'; b.textContent = label;
+      b.onclick = () => { box.remove(); resolve(value); }; box.appendChild(b);
+    }
+    host.appendChild(box); box.scrollIntoView({block:'nearest'});
+    box.querySelector('button').focus();
+  });
+}
+function _crmAnnulerCreation() { const e = new Error('Création annulée'); e.crmAnnule = true; throw e; }
+function _crmEntreprisesProches(nom) {
+  const n = _crmNorm(nom).replace(/[^a-z0-9]/g, '');
+  return (window._crm.companies || []).filter(c => {
+    const k = _crmNorm(c.name).replace(/[^a-z0-9]/g, '');
+    return n && k && (n.includes(k) || k.includes(n) || n.slice(0, 5) === k.slice(0, 5));
+  }).slice(0, 5);
+}
+
 async function _crmEnsureCompany(nom, companyId, ville) {
   const v = (ville || "").trim();
   if (companyId) {
@@ -1583,6 +1638,9 @@ async function _crmEnsureCompany(nom, companyId, ville) {
     if (v && !hit.city) { try { await updateCompany(hit.id, { city: v }); hit.city = v; } catch (_) {} }
     return hit.id;
   }
+  const accord = await _crmConfirmerCreation('Créer l’entreprise « ' + nom + ' » ?', _crmEntreprisesProches(nom));
+  if (!accord) _crmAnnulerCreation();
+  if (accord !== true) return accord;
   const c = await createCompany(window._crmUser, {
     name: nom, city: v || null, status: "prospect", source: "manuel",
   });
@@ -1612,93 +1670,20 @@ function _crmRouvrirFiche() {
   else crmOpenDossier(window._crmDossier);
 }
 
+// 1.46 : contenu de la fiche (entreprise ou candidature), commun au panneau latéral et à la 3ᵉ colonne du tableau de bord.
+// inline = true : sans fond, sans croix de fermeture ni bloc lieu (la fiche vit dans la page).
 function crmOpenDossier(key, focusId, candId) {
-  const S = window._crm;
-  const d = S && S.dossierByKey.get(key);
-  if (!d) return;
-  const cand = candId ? S.itemById.get(candId) : null;
-  window._crmDossier = key;
-  window._crmCandFiche = cand ? cand.id : null;
-
-  const contacts = S.contacts.filter(c => d.companyId && c.company_id === d.companyId);
-  const fil = cand ? crmHistoriqueCandidature(S.items, cand.id)
-    : d.items.slice().sort((a, b) => (b.date ? b.date.getTime() : 0) - (a.date ? a.date.getTime() : 0));
-  // Copie de l'ancien import (même candidature) : rangée sous la candidature, pas comptée deux fois.
-  const jumelles = new Map();
-  d.items.forEach(i => { if (i._jumelle && i.candId) { if (!jumelles.has(i.candId)) jumelles.set(i.candId, []); jumelles.get(i.candId).push(i); } });
-  const filVisible = fil.filter(i => !i._jumelle);
-  filVisible.forEach(i => { i._jumelles = jumelles.get(i.id) || null; });
-  const todosC = cand ? filVisible.filter(i => i.bucket === "todo" && i.date).sort((a, b) => a.date - b.date) : null;
-  const prochaine = cand ? (todosC[0] || null) : d.prochaine;
-  const nbOffres = d.items.filter(i => i.src === "appt" && i.canal === "candidature").length;
-  const posteC = cand ? String(_simplePoste(cand, d.nom) || "") : "";
-  const ka = _crmEsc(key), kc = cand ? _crmEsc(cand.id) : "";
-
-  let panel = document.getElementById("crm-panel");
-  if (!panel) {
-    panel = document.createElement("div");
-    panel.id = "crm-panel";
-    document.body.appendChild(panel);
+  if (window._crm && window._crm.dossierByKey.get(key)) {
+    window._crmDossier = key;
+    window._crmCandFiche = candId || null;
+    if (candId || focusId) {
+      window._tdbSel = candId || focusId;
+      window._tdbEvt = focusId && focusId !== candId ? focusId : null;
+      if (window._simpleEcran !== "aujourdhui") navigate("aujourdhui");
+      else _simpleRenderAujourdhui();
+    } else entOuvrir(key);
+    return;
   }
-  panel.innerHTML = `
-    <div class="crm-panel-back" onclick="crmFermerFiche()"></div>
-    <div class="crm-panel-box">
-      <div class="crm-panel-head">
-        <div class="crm-panel-identity">
-          <h2>${_crmIdentite(d.companyId, d.nom, 32)}</h2>
-          <p>${cand ? _crmChamps(["📨 " + (posteC && posteC !== "—" ? posteC : "Candidature"), _crmJour(cand.date), d.city])
-                    : _crmChamps([String(d.poste || "").replace(/^candidature(?: spontan[ée]e)?\s*[—·-]?\s*/i, ""), d.city])}</p>
-          ${cand ? `<p class="crm-muted">Historique de cette offre seulement${nbOffres > 1 ? ` · ${nbOffres} offres chez cet employeur` : ""} ·
-              <button class="btn btn-ghost btn-sm" onclick="crmOpenDossier('${ka}')">🏢 Fiche entreprise</button></p>` : ""}
-        </div>
-        <div class="crm-panel-head-act">
-          <button class="crm-panel-close" onclick="crmCompanyForm('${_crmEsc(key)}')"
-                  title="Modifier la fiche entreprise">✏️</button>
-          <button class="crm-panel-close" onclick="crmFermerFiche()" title="Fermer (Échap)" aria-label="Fermer la fiche">✕</button>
-        </div>
-      </div>
-
-      ${prochaine ? `<div class="crm-panel-next">
-          ${_crmChamps([_crmTitreCourt(prochaine.titre, d.nom), _crmJour(prochaine.date)])}
-        </div>` : `<div class="crm-panel-next vide">⚠️ Rien de prévu sur ${cand ? "cette candidature" : "ce dossier"}</div>`}
-
-      <div class="crm-panel-contacts">
-        ${contacts.map(c => `<div class="crm-contact">
-            <strong>${_crmEsc(c.full_name || "Contact")}</strong>
-            ${c.role ? `<span>${_crmEsc(c.role)}</span>` : ""}
-            ${c.phone ? `<a href="tel:${_crmEsc(c.phone)}">📞 ${_crmEsc(c.phone)}</a>` : ""}
-            ${c.email ? `<a href="mailto:${_crmEsc(c.email)}">✉️ ${_crmEsc(c.email)}</a>` : ""}
-            <button class="crm-fil-edit" title="Modifier ce contact"
-                    onclick="crmContactForm('${_crmEsc(d.companyId || "")}','${_crmEsc(c.id)}')">✏️</button>
-          </div>`).join("")}
-        <button class="btn btn-ghost btn-sm" onclick="crmContactForm('${_crmEsc(d.companyId || "")}')">
-          ＋ Ajouter un contact</button>
-      </div>
-
-      <div id="crm-lieu" class="crm-lieu"></div>
-
-      <div class="crm-panel-actions">
-        <button class="btn btn-primary btn-sm" onclick="crmEchangeForm('${ka}', null, {candidature:'${kc}'})">＋ Échange</button>
-        <button class="btn btn-secondary btn-sm" onclick="crmActionForm('${ka}', null, {candidature:'${kc}'})">＋ Action à faire</button>
-      </div>
-
-      ${_simpleBlocStatut(d, cand)}
-
-
-
-      <div class="crm-panel-fil">
-        ${S.emailError ? `<p role="status">Les e-mails n’ont pas pu être chargés. Réessayez en actualisant.</p>` : ""}
-        <div class="crm-panel-fil-titre">${cand ? "Historique de cette offre" : "Historique chronologique"} (${filVisible.length}) · récent → ancien</div>
-        ${filVisible.length ? filVisible.map(i => _crmFilItem(i, !cand && nbOffres > 1)).join("") : `<p class="crm-muted">Aucun échange enregistré.</p>`}
-      </div>
-    </div>`;
-  panel.classList.add("open");
-  document.body.classList.add("crm-panel-open");
-  if (typeof uiDialogOpen === "function") uiDialogOpen(panel, crmFermerFiche);
-  if (typeof navFicheOuverte === "function") navFicheOuverte(cand ? "cand:" + _crmRawId(cand.id) : key);
-  _crmChargerLieux();
-  _crmRemplirLieu(d);
-  if (focusId) _crmSurligner(panel, { items: filVisible }, focusId);
 }
 
 // 1.33 : depuis « Activité récente », l'événement cliqué est mis en évidence dans l'historique.
@@ -1747,9 +1732,9 @@ function _crmFilItem(it, multiOffres) {
         ${it.legacy ? `<span class="crm-tag old">${it.src === "job-email" ? "e-mail indexé · lecture seule" : "ancien"}</span>` : ""}
         ${tagOffre}
       </div>
-      ${(it.raw && (it.raw.notes || it.raw.visit_notes)) || it.resume ? `<div class="crm-fil-note" style="white-space:pre-wrap;overflow-wrap:anywhere">${_crmEsc([it.raw && (it.raw.notes || it.raw.visit_notes), it.raw && it.raw.next_step].filter(Boolean).join("\n\n") || it.resume)}</div>` : ""}
+      ${(it.raw && (it.raw.notes || it.raw.visit_notes)) || it.resume ? `<div class="crm-fil-note" style="white-space:pre-wrap;overflow-wrap:anywhere">${_crmEsc(crmTexteLisible([it.raw && (it.raw.notes || it.raw.visit_notes), it.raw && it.raw.next_step].filter(Boolean).join("\n\n")) || it.resume)}</div>` : ""}
       ${it._jumelles ? `<details><summary>Copie de l'ancien import (même candidature)</summary>${it._jumelles.map(x => `<p>${_crmEsc(x.titre)} · ${_crmJour(x.date)} · ${_crmEsc(x.statut)}</p>`).join("")}</details>` : ""}
-      ${it.copies ? `<details><summary>${it.copies.length} copie(s) associée(s) — détails conservés</summary>${it.copies.map(x => `<p>${_crmEsc(x.titre)} · ${_crmEsc(x.statut)}<br>${_crmEsc(x.raw && (x.raw.notes || x.raw.visit_notes) || x.resume)}</p>`).join("")}</details>` : ""}
+      ${it.copies ? `<details><summary>${it.copies.length} copie(s) associée(s) — détails conservés</summary>${it.copies.map(x => `<p>${_crmEsc(x.titre)} · ${_crmEsc(x.statut)}<br>${_crmEsc(crmTexteLisible(x.raw && (x.raw.notes || x.raw.visit_notes)) || x.resume)}</p>`).join("")}</details>` : ""}
       ${it.url ? `<a class="crm-fil-lien" href="${_crmEsc(it.url)}" target="_blank" rel="noopener">🔗 Voir l'offre</a>` : ""}
     </div>
   </div>`;
@@ -1806,7 +1791,7 @@ function crmEchangeForm(dossierKey, itemId, opts = {}) {
 
   showModal(`
     <div class="crm-form">
-      <h2>${edition ? "Modifier l'échange" : "＋ Échange"}</h2>
+      <h2 id="crm-e-titre">${canal === "candidature" ? (edition ? "Modifier la candidature" : "＋ Candidature") : (edition ? "Modifier l'échange" : "＋ Échange")}</h2>
 
       <div class="crm-2col">
         <div><label for="crm-e-date">Date</label><input type="date" id="crm-e-date" value="${_crmDateInput(quand)}"></div>
@@ -1815,7 +1800,8 @@ function crmEchangeForm(dossierKey, itemId, opts = {}) {
 
       <label for="crm-e-societe">Avec qui / quelle entreprise</label>
       <input type="text" id="crm-e-societe" list="crm-societes" autocomplete="off"
-             placeholder="Nom de l'entreprise" value="${_crmEsc(nomSoc)}">
+             ${edition && it.companyId ? 'readonly aria-description="Le nom se modifie dans la fiche entreprise"' : ''}
+             placeholder="Nom de l'entreprise" value="${_crmEsc(nomSoc)}" oninput="_crmEchangeEntreprise()">
       <datalist id="crm-societes">
         ${S.companies.slice(0, 800).map(c => `<option value="${_crmEsc(c.name)}"></option>`).join("")}
       </datalist>
@@ -1840,18 +1826,23 @@ function crmEchangeForm(dossierKey, itemId, opts = {}) {
 
       <label for="crm-e-objet">Objet <span class="crm-opt">(poste, sujet — facultatif)</span></label>
       <input type="text" id="crm-e-objet" placeholder="ex : Chef d'équipe logistique"
-             value="${_crmEsc(it ? it.titre : "")}">
+      value="${_crmEsc(it ? it.titre : (opts.titre || ""))}">
 
       <div id="crm-e-url-bloc" ${canal === "candidature" ? "" : "hidden"}>
         <label for="crm-e-url">Lien de l'annonce</label>
         <input type="text" id="crm-e-url" placeholder="https://…" value="${_crmEsc(raw.job_url || "")}">
+        <label for="crm-e-platform">Plateforme</label>
+        <select id="crm-e-platform">
+          ${['', 'france_travail', 'linkedin', 'indeed', 'apec', 'hellowork', 'welcome', 'monster', 'cadremploi', 'spontanee', 'reseau', 'autre'].map(k => `<option value="${k}" ${raw.platform === k ? 'selected' : ''}>${_crmEsc(k ? k.replace(/_/g, ' ') : 'Non précisée')}</option>`).join('')}
+        </select>
       </div>
 
       ${_crmChoixOffre("crm-e-offre", cleOffre, offreInit, canal === "candidature")}
 
       <label for="crm-e-notes">Ce qui s'est dit</label>
       <textarea id="crm-e-notes" rows="4"
-        placeholder="Le compte-rendu, en clair. C'est ce que vous relirez avant le prochain contact.">${_crmEsc(raw.notes || "")}</textarea>
+        placeholder="Le compte-rendu, en clair. C'est ce que vous relirez avant le prochain contact.">${_crmEsc(_crmNotesEdition(raw.notes).libre)}</textarea>
+      ${_crmNotesEdition(raw.notes).protege ? `<details><summary>Informations conservées</summary><pre style="white-space:pre-wrap">${_crmEsc(crmTexteLisible(_crmNotesEdition(raw.notes).protege))}</pre></details>` : ""}
 
       <div class="crm-field-label" id="crm-e-res-label">Résultat</div>
       <div class="crm-choix" role="group" aria-labelledby="crm-e-res-label" id="crm-e-res">
@@ -1900,14 +1891,34 @@ function crmEchangeForm(dossierKey, itemId, opts = {}) {
 
   window._crmForm = {
     canal, res: it ? (it.resultat || "") : "", suite: "rien", issue: issueInit, icanal: icanalInit,
-    itemId: edition ? itemId : null,
+    itemId: edition ? itemId : null, companyId: it ? it.companyId : (d ? d.companyId : null),
+    notesProtegees: _crmNotesEdition(raw.notes).protege, edition, fait: !!opts.fait,
   };
+  _crmPickCanal(canal);
   setTimeout(() => {
     const el = document.getElementById(edition ? "crm-e-notes" : "crm-e-societe");
     if (el && (edition || !d)) el.focus();
   }, 60);
 }
 
+// Les rubriques et la lettre déjà envoyée restent intactes, seule la note libre se modifie.
+function _crmNotesEdition(notes) {
+  const texte = String(notes || '');
+  const debut = texte.search(/^(?:--- tra[çc]abilit[ée] ---|Lettre envoy[ée]e\s*:)/im);
+  const avant = debut < 0 ? texte : texte.slice(0, debut);
+  const suffixe = debut < 0 ? '' : texte.slice(debut);
+  const libres = [], rubriques = [];
+  for (const ligne of avant.split(/\r?\n/)) {
+    if (/^\s*[^=:\n]{1,40}\s*(?:=| : )/.test(ligne)) rubriques.push(ligne);
+    else libres.push(ligne);
+  }
+  return {libre: libres.join('\n').trim(), protege: [rubriques.join('\n'), suffixe].filter(Boolean).join('\n')};
+}
+function _crmEchangeEntreprise() {
+  const c = _crmSociete(_crmVal('crm-e-societe'));
+  const ville = document.getElementById('crm-e-ville');
+  if (c && ville) ville.value = c.city || '';
+}
 function _crmPickBtn(containerId, key) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -1922,6 +1933,11 @@ function _crmPickCanal(k) {
   if (bloc) bloc.hidden = (k !== "candidature");
   const offre = document.getElementById("crm-e-offre-bloc");
   if (offre) offre.hidden = (k === "candidature");
+  const titre = document.getElementById('crm-e-titre');
+  if (titre) titre.textContent = (window._crmForm.edition ? 'Modifier ' : '＋ ') + (k === 'candidature' ? (window._crmForm.edition ? 'la candidature' : 'Candidature') : k === 'entretien' ? (window._crmForm.edition ? 'le rendez-vous' : 'Rendez-vous') : (window._crmForm.edition ? "l’échange" : 'Échange'));
+  // Une candidature porte sa réponse ; les autres échanges portent leur résultat.
+  for (const id of ['crm-e-res', 'crm-e-res-label']) { const e = document.getElementById(id); if (e) e.hidden = ['candidature', 'email_recu', 'appel_entrant'].includes(k); }
+  for (const id of ['crm-e-issue', 'crm-e-issue-label']) { const e = document.getElementById(id); if (e) e.hidden = !['candidature', 'email_recu', 'appel_entrant'].includes(k); }
 }
 function _crmPickRes(k)   { window._crmForm.res   = k; _crmPickBtn("crm-e-res", k); }
 function _crmPickIssue(k) {
@@ -1962,6 +1978,7 @@ async function _crmResoudreContacts(saisie, companyId) {
     let hit = window._crm.contacts.find(c => _crmNorm(c.full_name) === cible
       && (!companyId || !c.company_id || c.company_id === companyId));
     if (!hit) {
+      if (!await _crmConfirmerCreation('Créer le contact « ' + nom + ' » ?')) _crmAnnulerCreation();
       hit = await createContact(window._crmUser, { company_id: companyId || null, full_name: nom });
       window._crm.contacts.push(hit);
     }
@@ -1975,14 +1992,14 @@ async function crmEchangeSave() {
   const nom = _crmVal("crm-e-societe");
   if (!nom) { showToast("Indiquez au moins l'entreprise.", "error"); return; }
   const ville = _crmVal("crm-e-ville");
-  if (!ville) {
+  if (!ville && !F.companyId && !_crmSociete(nom)) {
     showToast("Indiquez la ville : c'est elle qui situe l'entreprise.", "error");
     const el = document.getElementById("crm-e-ville"); if (el) el.focus();
     return;
   }
   const quand = _crmLireDateHeure("crm-e-date", "crm-e-heure") || new Date();
   const objet = _crmVal("crm-e-objet");
-  const notes = _crmVal("crm-e-notes");
+  const notes = [_crmVal("crm-e-notes"), F.notesProtegees].filter(Boolean).join("\n\n");
   const url   = _crmVal("crm-e-url");
   const qui   = _crmVal("crm-e-contact");
   const choix = _crmChoixCanaux(F.canal).find(c => c.key === F.canal) || CRM_ECHANGE_CHOIX[0];
@@ -1991,7 +2008,7 @@ async function crmEchangeSave() {
   if (btn) { btn.disabled = true; btn.textContent = "Enregistrement…"; }
 
   try {
-    const companyId  = await _crmEnsureCompany(nom, null, ville);
+    const companyId  = await _crmEnsureCompany(nom, F.itemId ? F.companyId : null, ville);
     const contactIds = await _crmResoudreContacts(qui, companyId);
     // Une réponse d'une personne par mail ou téléphone est un échange reçu.
     const issue = F.issue || "";
@@ -2004,10 +2021,11 @@ async function crmEchangeSave() {
       channel:      choix.channel,
       scheduled_at: quand.toISOString(),
       // Un échange daté dans le futur reste planifié ; daté dans le passé, il est fait.
-      status:       quand > new Date() ? "scheduled" : "done",
+      status:       F.fait ? "done" : quand > new Date() ? "scheduled" : "done",
       result:       F.res || (issue ? { positive: "positif", refus: "negatif" }[issue] || "info" : null),
       notes:        notes || null,
       job_url:      choix.key === "candidature" ? (url || null) : null,
+      ...(choix.key === "candidature" ? { platform: _crmVal('crm-e-platform') || null } : {}),
     };
     // 1.44 : offre concernée (une candidature n'est rattachée qu'à elle-même).
     const offre = choix.key === "candidature" ? null : _crmOffreChoisie("crm-e-offre", companyId);
@@ -2043,7 +2061,7 @@ async function crmEchangeSave() {
     _crmRouvrirFiche();
   } catch (e) {
     if (btn) { btn.disabled = false; btn.textContent = "Enregistrer"; }
-    showToast("Échec : " + (e.message || e), "error");
+    if (!e.crmAnnule) showToast("L’enregistrement a échoué. Réessayez.", "error");
   }
 }
 
@@ -2079,7 +2097,7 @@ async function _crmEnregistrerIssue(candId, companyId, quand, issue, canal) {
     await updateAppointment(_crmRawId(cible.id), crmChampsIssue(issue, canal, quand, cible.candStatut));
   } catch (e) {
     const manque = /cand_issue|column|colonne/i.test(String(e && (e.message || e.details || e)));
-    showToast(manque ? "Échange enregistré. L'issue sera enregistrée après la mise à jour de la base (1.36)." : "Issue non enregistrée : " + (e.message || e), "error");
+    showToast("La réponse n’a pas pu être enregistrée. Réessayez.", "error");
   }
 }
 
@@ -2116,7 +2134,7 @@ function crmActionForm(dossierKey, itemId, opts = {}) {
 
       <label for="crm-a-titre">Quoi</label>
       <input type="text" id="crm-a-titre" placeholder="ex : Rappeler le responsable d'atelier"
-             value="${_crmEsc(it ? it.titre : "")}">
+             value="${_crmEsc(it ? it.titre : (opts.titre || ""))}">
 
       <div class="crm-2col">
         <div><label for="crm-a-date">Date</label><input type="date" id="crm-a-date" value="${_crmDateInput(quand)}"></div>
@@ -2182,7 +2200,7 @@ async function crmActionSave(itemId) {
     _crmRouvrirFiche();
   } catch (e) {
     if (btn) { btn.disabled = false; btn.textContent = "Enregistrer"; }
-    showToast("Échec : " + (e.message || e), "error");
+    showToast("La modification a échoué. Réessayez.", "error");
   }
 }
 
@@ -2191,16 +2209,12 @@ async function crmActionSave(itemId) {
 // ================================================================
 function crmCompanyForm(dossierKey) {
   const S = window._crm;
-  const d = S && S.dossierByKey.get(dossierKey);
+  const d = S && (dossierKey ? S.dossierByKey.get(dossierKey) : { nom: "", companyId: null });
   if (!d) return;
   const c = d.companyId ? (S.companies.find(x => x.id === d.companyId) || {}) : { name: d.nom };
-  const STATUTS = [
-    { v: "prospect", l: "Piste" }, { v: "active", l: "En cours" },
-    { v: "dormant", l: "En veille" }, { v: "closed", l: "Classée" },
-  ];
   showModal(`
     <div class="crm-form">
-      <h2>Fiche entreprise</h2>
+      <h2>${d.companyId ? "Fiche entreprise" : "＋ Entreprise"}</h2>
       <p class="crm-muted">${d.companyId ? "" : "Cette entreprise n'existe pas encore en fiche : elle sera créée."}</p>
 
       <label for="crm-c-nom">Nom</label>
@@ -2208,11 +2222,7 @@ function crmCompanyForm(dossierKey) {
 
       <div class="crm-2col eq">
         <div><label for="crm-c-ville">Ville</label><input type="text" id="crm-c-ville" value="${_crmEsc(c.city || "")}"></div>
-        <div><label for="crm-c-statut">Statut</label>
-          <select id="crm-c-statut">
-            ${STATUTS.map(s => `<option value="${s.v}" ${(c.status || "prospect") === s.v ? "selected" : ""}>${s.l}</option>`).join("")}
-          </select>
-        </div>
+        <div><label for="crm-c-classee"><input type="checkbox" id="crm-c-classee" ${c.status === "closed" ? "checked" : ""}> Classée</label></div>
       </div>
 
       <label for="crm-c-adresse">Adresse</label>
@@ -2246,6 +2256,7 @@ function crmCompanyForm(dossierKey) {
       </div>` : ""}
 
       <div class="modal-actions">
+        ${d.companyId ? `<button class="btn btn-danger" onclick="crmCompanyDelete('${_crmEsc(dossierKey)}')">Supprimer l’entreprise</button>` : ""}
         <button class="btn btn-secondary" onclick="closeModal()">Annuler</button>
         <button class="btn btn-primary" id="crm-c-save"
                 onclick="crmCompanySave('${_crmEsc(dossierKey)}')">Enregistrer</button>
@@ -2255,7 +2266,7 @@ function crmCompanyForm(dossierKey) {
 
 async function crmCompanySave(dossierKey) {
   const S = window._crm;
-  const d = S.dossierByKey.get(dossierKey);
+  const d = dossierKey ? S.dossierByKey.get(dossierKey) : {companyId: null};
   if (!d) return;
   const nom = _crmVal("crm-c-nom");
   if (!nom) { showToast("Le nom est obligatoire.", "error"); return; }
@@ -2267,28 +2278,73 @@ async function crmCompanySave(dossierKey) {
     email:   _crmVal("crm-c-mail")    || null,
     website: _crmVal("crm-c-site")    || null,
     notes:   _crmVal("crm-c-notes")   || null,
-    status:  (document.getElementById("crm-c-statut") || {}).value || "prospect",
+    status:  (document.getElementById("crm-c-classee") || {}).checked ? "closed" : ((S.companies.find(c => c.id === d.companyId) || {}).status === "closed" ? "prospect" : (S.companies.find(c => c.id === d.companyId) || {}).status || "prospect"),
   };
   const btn = document.getElementById("crm-c-save");
   if (btn) { btn.disabled = true; btn.textContent = "Enregistrement…"; }
   try {
     let id = d.companyId;
     if (id) await updateCompany(id, champs);
-    else id = (await createCompany(window._crmUser, champs)).id;
+    else {
+      if (!champs.city) { if (btn) { btn.disabled = false; btn.textContent = 'Enregistrer'; } showToast('Indiquez la ville de la nouvelle entreprise.', 'error'); return; }
+      const existante = _crmSociete(nom);
+      if (existante) { closeModal(); await crmRefresh(); crmOpenDossier('c:' + existante.id); showToast('La fiche existe déjà.'); return; }
+      const choix = await _crmConfirmerCreation('Créer l’entreprise « ' + nom + ' » ?', _crmEntreprisesProches(nom));
+      if (!choix) _crmAnnulerCreation();
+      if (choix !== true) { closeModal(); await crmRefresh(); crmOpenDossier('c:' + choix); return; }
+      id = (await createCompany(window._crmUser, champs)).id;
+    }
     closeModal();
     showToast("Fiche enregistrée ✓");
     await crmRefresh();
     crmOpenDossier("c:" + id);
   } catch (e) {
     if (btn) { btn.disabled = false; btn.textContent = "Enregistrer"; }
-    showToast("Échec : " + (e.message || e), "error");
+    if (!e.crmAnnule) showToast("La fiche n’a pas pu être enregistrée. Réessayez.", "error");
   }
+}
+
+async function crmCompanyDelete(dossierKey) {
+  const S = window._crm, d = S && S.dossierByKey.get(dossierKey);
+  if (!d || !d.companyId) return;
+  if ((d.items || []).length || (S.contacts || []).some(c => c.company_id === d.companyId)) {
+    showToast('Cette entreprise possède un historique ou des contacts. Classez sa fiche pour les conserver.', 'error'); return;
+  }
+  try {
+    // Contrôle serveur : ne jamais détacher silencieusement les données associées.
+    for (const table of ['appointments', 'tasks', 'contacts', 'job_offers']) {
+      const {count, error} = await getSupabase().from(table).select('id', {count:'exact', head:true}).eq('company_id', d.companyId);
+      if (error) throw error;
+      if (count) { showToast('Cette entreprise possède des données associées. Classez sa fiche pour les conserver.', 'error'); return; }
+    }
+    if (!await _crmConfirmerSuppressionEntreprise(d.nom)) return;
+    await deleteCompany(d.companyId); closeModal(); window._entSel = null;
+    await crmRefresh(); showToast('Entreprise supprimée.');
+  } catch (_) { showToast('La suppression n’a pas pu être effectuée. Réessayez.', 'error'); }
+}
+function _crmConfirmerSuppressionEntreprise(nom) {
+  return _crmConfirmerChoix('Supprimer l’entreprise « ' + nom + ' » ? Cette fiche est vide.', 'Supprimer');
+}
+function _crmConfirmerChoix(message, label) {
+  return new Promise(resolve => {
+    let host = document.querySelector('.crm-form');
+    const autonome = !host;
+    if (!host) { showModal('<div class="crm-form" id="crm-confirmation"></div>'); host = document.getElementById('crm-confirmation'); }
+    const box = document.createElement('div'); box.className = 'crm-apres';
+    const p = document.createElement('p'); p.textContent = message; box.appendChild(p);
+    for (const [texte, oui] of [[label, true], ['Annuler', false]]) {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'btn btn-secondary'; b.textContent = texte;
+      b.onclick = () => { box.remove(); if (autonome) closeModal(); resolve(oui); }; box.appendChild(b);
+    }
+    host.appendChild(box); box.querySelector('button').focus();
+  });
 }
 
 // ── Contacts de l'entreprise ──────────────────────────────────
 function crmContactForm(companyId, contactId) {
   const S = window._crm;
   const c = contactId ? (S.contacts.find(x => x.id === contactId) || {}) : {};
+  const echanges = contactId ? S.items.filter(i => i.src === "appt" && !i._jumelle && ((i.raw || {}).appointment_contacts || []).some(ac => ac.contact_id === contactId || (ac.contacts && ac.contacts.id === contactId))) : [];
   showModal(`
     <div class="crm-form">
       <h2>${contactId ? "Modifier le contact" : "＋ Contact"}</h2>
@@ -2300,8 +2356,11 @@ function crmContactForm(companyId, contactId) {
         <div><label for="crm-k-tel">Téléphone</label><input type="text" id="crm-k-tel" value="${_crmEsc(c.phone || "")}"></div>
         <div><label for="crm-k-mail">Email</label><input type="text" id="crm-k-mail" value="${_crmEsc(c.email || "")}"></div>
       </div>
+      <label for="crm-k-linkedin">LinkedIn <span class="crm-opt">(facultatif)</span></label>
+      <input type="url" id="crm-k-linkedin" value="${_crmEsc(c.linkedin || "")}" placeholder="https://www.linkedin.com/in/…">
       <label for="crm-k-notes">Notes <span class="crm-opt">(facultatif)</span></label>
       <textarea id="crm-k-notes" rows="2">${_crmEsc(c.notes || "")}</textarea>
+      ${contactId ? `<details><summary>Échanges avec cette personne · ${echanges.length}</summary>${echanges.map(i => `<p>${_crmEsc(_crmJourCourt(i.date))} · ${_crmEsc(crmEvtTitre(i))} · ${_crmEsc(crmTexteLisible(i.raw.notes || ""))}</p>`).join("") || '<p>Aucun échange rattaché à ce contact.</p>'}</details>` : ""}
       <div class="modal-actions">
         ${contactId ? `<button class="btn btn-danger" style="margin-right:auto"
                          onclick="crmContactDelete('${_crmEsc(contactId)}')">Supprimer</button>` : ""}
@@ -2321,6 +2380,7 @@ async function crmContactSave(companyId, contactId) {
     role:  _crmVal("crm-k-role")  || null,
     phone: _crmVal("crm-k-tel")   || null,
     email: _crmVal("crm-k-mail")  || null,
+    linkedin: _crmVal("crm-k-linkedin") || null,
     notes: _crmVal("crm-k-notes") || null,
   };
   const btn = document.getElementById("crm-k-save");
@@ -2334,19 +2394,19 @@ async function crmContactSave(companyId, contactId) {
     _crmRouvrirFiche();
   } catch (e) {
     if (btn) { btn.disabled = false; btn.textContent = "Enregistrer"; }
-    showToast("Échec : " + (e.message || e), "error");
+    showToast("La modification a échoué. Réessayez.", "error");
   }
 }
 
 async function crmContactDelete(contactId) {
-  if (!confirm("Supprimer ce contact ?")) return;
+  if (!await _crmConfirmerChoix("Supprimer ce contact ?", "Supprimer")) return;
   try {
     await deleteContact(contactId);
     closeModal();
     showToast("Contact supprimé");
     await crmRefresh();
     _crmRouvrirFiche();
-  } catch (e) { showToast("Échec : " + (e.message || e), "error"); }
+  } catch (e) { showToast("La modification a échoué. Réessayez.", "error"); }
 }
 
 // ── Fusion de deux fiches entreprise ──────────────────────────
@@ -2384,7 +2444,7 @@ async function crmMergeDo(sourceId) {
   const S = window._crm;
   const src = S.companies.find(c => c.id === sourceId);
   const dst = S.companies.find(c => c.id === cible);
-  if (!confirm(`Déplacer tout le contenu de « ${src ? src.name : ""} » vers « ${dst ? dst.name : ""} » puis supprimer la première fiche ?`)) return;
+  if (!await _crmConfirmerChoix(`Déplacer tout le contenu de « ${src ? src.name : ""} » vers « ${dst ? dst.name : ""} » puis supprimer la première fiche ?`, "Fusionner")) return;
   const btn = document.getElementById("crm-m-save");
   if (btn) { btn.disabled = true; btn.textContent = "Fusion…"; }
   try {
@@ -2395,7 +2455,7 @@ async function crmMergeDo(sourceId) {
     crmOpenDossier("c:" + cible);
   } catch (e) {
     if (btn) { btn.disabled = false; btn.textContent = "Fusionner"; }
-    showToast("Échec : " + (e.message || e), "error");
+    showToast("La modification a échoué. Réessayez.", "error");
   }
 }
 
@@ -2552,7 +2612,6 @@ function _simplePill(st) {
 function _simpleRedessiner() {
   if (!document.getElementById("simple-root")) return;
   switch (window._simpleEcran) {
-    case "candidatures": _simpleRenderCandidatures(); break;
     case "entreprises":  _simpleRenderEntreprises();  break;
     case "bilan":        _simpleRenderBilan();        break;
     case "reglages":     break;   // rien de dépendant des données
@@ -2591,13 +2650,6 @@ function _simpleCandidatures() {
 }
 
 
-function _simpleVille(it) {
-  const S = window._crm;
-  const d = S && S.dossierByKey.get(it.dossier);
-  if (d && d.city) return d.city;
-  const c = it.companyId && S ? S.companies.find(x => x.id === it.companyId) : null;
-  return (c && c.city) || "";
-}
 
 // ── 🏠 Aujourd'hui ────────────────────────────────────────────
 async function renderAujourdhui(userId) {
@@ -2627,49 +2679,11 @@ function _crmObjetAccueil(it) {
   return _crmChamps([type, objet && _crmNorm(objet) !== _crmNorm(type) ? objet : ""]);
 }
 
-// ── Ligne commune (1.32) : Aujourd'hui, Candidatures et Entreprises ──
-// Mêmes colonnes partout ; seule la ligne choisie change (dossier, action ou candidature).
-const SIMPLE_COLONNES = ["Entreprise", "Commune", "Poste", "Candidature", "Dernier échange", "Prochaine action", "Échéance"];
-
 function _simplePoste(cand, nom) {
   if (!cand) return "—";
   const titre = _crmTitreCourt(String(cand.titre || "").replace(/\s*\(à faire\)\s*$/i, ""), nom);
-  const poste = titre.replace(/^candidature(?: spontan[ée]e)?\s*[—·:-]?\s*/i, "").trim();
+  const poste = titre.replace(/^candidature(?: spontan[ée]e)?\s*[—·:-]?\s*/i, "").replace(/^envoy[ée]e\s*[—·:-]\s*/i, "").trim();
   return poste && _crmNorm(poste) !== "candidature" ? poste : (/spontan/i.test(titre) ? "Spontanée" : "—");
-}
-
-// o = { d, it?, cand?, prochaine?, dernier?, ouvrir?, coche? }
-function _simpleLigne(o) {
-  const d = o.d || {};
-  const it = o.it || null;
-  const nom = d.key && d.key !== CRM_SANS_DOSSIER ? d.nom : (it && it.company) || d.nom || "";
-  const companyId = d.companyId || (it && it.companyId) || null;
-  const ville = d.city || (it ? _simpleVille(it) : "");
-  const cand = o.cand !== undefined ? o.cand : d.candidature || null;
-  const statut = o.cand !== undefined ? (cand && cand.candStatut) : d.candStatut;
-  const dernier = o.dernier !== undefined ? o.dernier : d.dernier || null;
-  const proch = o.prochaine !== undefined ? o.prochaine : d.prochaine || null;
-  const retard = proch && proch.date && _crmJoursDepuis(proch.date) < 0;
-  const canal = dernier ? (CRM_CANAL[dernier.canal] || CRM_CANAL.autre) : null;
-  const ouvrir = o.ouvrir || (d.key ? `crmOpenDossier('${_crmEsc(d.key)}')` : "");
-  const coche = o.coche === undefined ? "" : `<td class="kd-cell-check">${o.coche}</td>`;
-  // Cellule vide marquée : masquée sur mobile pour ne pas empiler des « — ».
-  const td = (champ, html, cls = "") => `<td data-field="${champ}" class="${cls}${html === "—" ? " kd-vide" : ""}">${html}</td>`;
-  return `<tr onclick="${ouvrir}">${coche}
-      <td><button class="kd-open kd-table-open" onclick="event.stopPropagation();${ouvrir}">${_crmIdentite(companyId, nom)}</button></td>
-      ${td("Commune", _crmEsc(ville) || "—")}
-      ${td("Poste", _crmEsc(_simplePoste(cand, nom)))}
-      ${td("Candidature", (cand && _simplePill(statut)) || "—")}
-      ${td("Dernier échange", dernier && dernier.date ? `<span title="${_crmEsc(canal.label)}" aria-label="${_crmEsc(canal.label)}">${canal.emoji}</span> ${_crmJourCourt(dernier.date)}` : "—", "kd-nowrap kd-date-cell")}
-      ${td("Prochaine action", proch ? _crmEsc(_simpleTitreAccueil(proch) || "—") : "—")}
-      ${td("Échéance", proch ? (proch.date ? _crmJour(proch.date) : "Sans date") : "—", `kd-nowrap kd-date-cell${retard ? " kd-rouge" : ""}`)}
-    </tr>`;
-}
-
-function _simpleTable(lignes, avecCoche) {
-  return `<table class="kd-table kd-table-commune">
-      <thead><tr>${avecCoche ? `<th scope="col" class="kd-cell-check"><span class="sr-only">Fait</span></th>` : ""}${SIMPLE_COLONNES.map(h => `<th scope="col">${h}</th>`).join("")}</tr></thead>
-      <tbody>${lignes}</tbody></table>`;
 }
 
 function _simpleDossierDe(it) {
@@ -2682,10 +2696,6 @@ function _simpleDossierDe(it) {
 // quatre cartes repliables qui tiennent dans la fenêtre (défilement interne).
 // Toutes les cartes suivent la période, sauf Actions à faire (tout ce qui reste à faire).
 const TDB_MOBILE = "(max-width: 900px)";
-const TDB_CARTES = ["reponses", "afaire", "encours", "sansreponse", "realisees"];
-const TDB_REPLIE_DEFAUT = { bureau: [], mobile: ["encours", "sansreponse", "realisees"] };
-window._tdbReplie = null;            // { bureau: [...], mobile: [...] } — catégories repliées
-window._tdbPlageOuverte = false;
 
 function crmTitreJour(d) {
   const t = d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
@@ -2695,43 +2705,6 @@ function crmTitreJour(d) {
 function _tdbMobile() {
   try { return !!(window.matchMedia && window.matchMedia(TDB_MOBILE).matches); } catch (_) { return false; }
 }
-function _tdbLireReplie() {
-  let v = null;
-  try { v = JSON.parse(localStorage.getItem("kd-tdb-replie") || "null"); } catch (_) {}
-  const ok = a => Array.isArray(a) ? a.filter(x => TDB_CARTES.includes(x)) : null;
-  window._tdbReplie = {
-    bureau: (v && ok(v.bureau)) || TDB_REPLIE_DEFAUT.bureau.slice(),
-    mobile: (v && ok(v.mobile)) || TDB_REPLIE_DEFAUT.mobile.slice(),
-  };
-}
-function _tdbEstOuverte(id) {
-  if (!window._tdbReplie) _tdbLireReplie();
-  return !window._tdbReplie[_tdbMobile() ? "mobile" : "bureau"].includes(id);
-}
-function tdbBasculer(id, ouvrir) {
-  if (!window._tdbReplie) _tdbLireReplie();
-  const mode = _tdbMobile() ? "mobile" : "bureau";
-  const liste = window._tdbReplie[mode].filter(x => x !== id);
-  const ouverte = ouvrir === undefined ? !_tdbEstOuverte(id) : ouvrir;
-  if (!ouverte) liste.push(id);
-  window._tdbReplie[mode] = liste;
-  try { localStorage.setItem("kd-tdb-replie", JSON.stringify(window._tdbReplie)); } catch (_) {}
-  _simpleRenderAujourdhui();
-}
-
-// Choix d'une plage de dates : deux calendriers natifs (Du / Au), utilisables au doigt.
-function tdbPlageOuvrir() { window._tdbPlageOuverte = true; _simpleRedessiner(); }
-function tdbPlageFermer() { window._tdbPlageOuverte = false; _simpleRedessiner(); }
-function tdbPlageAppliquer() {
-  const deb = document.getElementById("kd-plage-debut"), fin = document.getElementById("kd-plage-fin");
-  const plage = _crmActPlage({ debut: deb && deb.value, fin: fin && fin.value });
-  if (!plage) { const vide = deb && !deb.value ? deb : fin; if (vide) { vide.setAttribute("aria-invalid", "true"); vide.focus(); } return; }
-  window._actPlage = { debut: _crmIsoJour(plage.debut), fin: _crmIsoJour(plage.fin) };
-  window._actPeriode = "plage";
-  window._tdbPlageOuverte = false;
-  _simpleRedessiner();
-}
-
 // Ligne des cartes : [repère] nom en gras / détail discret … [date, statut]
 function _tdbLi(o) {
   return `<div class="kd-li${o.cls ? " " + o.cls : ""}" onclick="${o.ouvrir}">
@@ -2744,224 +2717,648 @@ function _tdbSub(parts) {
   return parts.filter(Boolean).join(`<span class="kd-li-sep" aria-hidden="true"> · </span>`);
 }
 
+// ── 1.46 : tableau de bord en 3 colonnes ──
+// Colonne 1 : catégories (Candidatures : Envoyées · Ghostées · Refusées · Entretiens ; Actions : À faire · Réalisées).
+// Colonne 2 : contenu de la catégorie choisie. Colonne 3 : fiche de l'élément choisi avec son historique.
+// Toutes les catégories suivent la période choisie.
+const TDB_CATS = {
+  afaire:    { groupe: "act",  label: "À faire",       sous: "Actions prévues",                       titre: "Actions à faire" },
+  prochains: { groupe: "rdv", label: "Prochains entretiens", sous: "Entretiens prévus", titre: "Prochains entretiens" },
+  realisees: { groupe: "act",  label: "Réalisées",     sous: "Actions terminées",                     titre: "Actions réalisées" },
+  envoyees:  { groupe: "cand", label: "Envoyées",      sous: "Toutes les candidatures de la période", titre: "Candidatures envoyées" },
+  attente:   { groupe: "cand", label: "Sans réponse",  sous: "Personne n'a encore répondu",           titre: "Candidatures sans réponse", retrait: true },
+  reponse:   { groupe: "cand", label: "Réponse reçue", sous: "Une personne a répondu",                titre: "Candidatures avec réponse", retrait: true },
+  entretien: { groupe: "cand", label: "Entretien",     sous: "Entretien prévu ou passé",              titre: "Candidatures avec entretien", retrait: true },
+  closes:    { groupe: "cand", label: "Clôturées",     sous: "Refus · sans suite · embauché",         titre: "Candidatures clôturées", retrait: true },
+};
+// 1.49 : anciennes catégories (liens et préférences 1.46-1.48).
+const TDB_CATS_ANCIENNES = { ghostees: "attente", refusees: "closes", entretiens: "entretien" };
+window._tdbCat = "afaire";
+window._tdbSel = null;
+
+// Classement d'une candidature : refus · entretien · reponse (réponse sans refus ni entretien) · ghostee (aucune réponse humaine).
+function crmTdbClasse(c) {
+  if (c.candStatut === "refus" || c.issue === "refus") return "refus";
+  if (["entretien", "embauche"].includes(c.candStatut) || /entretien/.test(c.issueRegle || "")) return "entretien";
+  if (["positive", "redirection"].includes(c.issue) || c.candStatut === "reponse") return "reponse";
+  return "ghostee";
+}
+
+// 1.49 : étape d'une candidature (une seule) : closes · entretien · reponse · attente.
+function crmTdbEtape(c) {
+  if (["sans_suite", "embauche"].includes(c.candStatut)) return "closes";
+  const k = crmTdbClasse(c);
+  return k === "refus" ? "closes" : k === "ghostee" ? "attente" : k;
+}
+
+// Source commune du tableau de bord et du bilan : aucune écriture ni classement automatique.
+function crmChiffresPeriode(items, periode = "semaine", now = new Date(), plage = null) {
+  const { debut, fin } = _crmActBornes(_crmActPeriode(periode, plage), now, plage);
+  const dans = d => d && d >= debut && d < fin;
+  const candidatures = items.filter(i => i.src === "appt" && i.canal === "candidature" && !i._copie
+    && !["cancelled", "rescheduled"].includes(i.statut) && dans(i.date));
+  const reponses = candidatures.filter(i => CRM_ISSUES_HUMAINES.includes(i.issue));
+  const rdv = items.filter(i => !i._copie && _crmEstEntretienEmployeur(i) && i.bucket === "done"
+    && !["cancelled", "rescheduled"].includes(i.statut) && dans(_crmActDate(i)));
+  const parEntreprise = new Map();
+  rdv.slice().sort((a,b) => (b.date || 0) - (a.date || 0)).forEach(i => {
+    const k = i.dossier && i.dossier !== CRM_SANS_DOSSIER ? i.dossier : i.id;
+    if (!parEntreprise.has(k)) parEntreprise.set(k, i);
+  });
+  return { candidatures, reponses, rdv, entretiens: [...parEntreprise.values()] };
+}
+function crmPourcentage(n, total) { return total ? Math.round(n / total * 100) : 0; }
+
+// Les catégories sur la période (logique pure, testée).
+function crmTdbCategories(items, periode = "semaine", now = new Date(), plage = null) {
+  const A = crmActiviteRecente(items, periode, now, plage);
+  const chiffres = crmChiffresPeriode(items, periode, now, plage);
+  const cands = chiffres.candidatures;
+  const de = k => cands.filter(c => crmTdbEtape(c) === k);
+  // À faire : si la période contient aujourd'hui, tout ce qui reste à faire (en retard, à venir, sans date) ;
+  // sur une période passée, les actions qui y étaient prévues et ne sont toujours pas faites.
+  const avecAujourdhui = A.debut <= now && now < A.fin;
+  const todo = items.filter(i => i.bucket === "todo" && (avecAujourdhui || (i.date && i.date >= A.debut && i.date < A.fin)))
+    .sort((a, b) => (a.date ? a.date.getTime() : 9e15) - (b.date ? b.date.getTime() : 9e15));
+  // Réalisées : actions de la période hors candidatures (elles ont leur propre bloc).
+  const lots = A.lots.filter(l => l.type !== "candidature");
+  return {
+    A, lots, chiffres,
+    listes: { afaire: todo, prochains: items.filter(i => !i._copie && _crmEstEntretienEmployeur(i) && i.bucket === "todo" && !["cancelled", "rescheduled"].includes(i.statut)).sort((a,b) => (a.date || 9e15) - (b.date || 9e15)), realisees: [].concat(...lots.map(l => l.items)),
+              envoyees: cands, attente: de("attente"), reponse: chiffres.reponses, entretien: chiffres.entretiens, closes: de("closes") },
+  };
+}
+
+function tdbCategorie(k) {
+  k = TDB_CATS_ANCIENNES[k] || k;
+  if (!TDB_CATS[k]) return;
+  window._tdbQuery = "";
+  window._tdbCat = k; window._tdbSel = null; window._tdbEvt = null; window._tdbTout = false; window._tdbCarte = false;
+  _simpleRenderAujourdhui();
+  _crmNavSync();
+}
+// Clic sur une ligne : fiche dans la 3ᵉ colonne (1.48 : sur mobile, la même fiche en plein écran).
+function tdbChoisir(id) {
+  if (window._tdbSel !== id) { window._tdbEvt = null; window._tdbTout = false; window._tdbCarte = false; }
+  window._tdbSel = id; window._tdbMenu = false;
+  _simpleRenderAujourdhui();
+  _crmNavSync();
+}
+
+// ── 1.48 : fiche complète dans la 3ᵉ colonne (remplace la carte 1.47 et le panneau latéral) ──
+// En-tête (entreprise · poste · statut · lieu · ✏️ menu), contacts, À faire, historique en titres courts.
+// Clic sur un événement → sa vignette complète (← Retour). Le statut se déduit de l'historique.
+
+// Titres courts : la nature et le sens d'un événement d'un coup d'œil.
+const CRM_EVT = {
+  cand:    { t: "Candidature envoyée",    i: "📨", c: "out", sens: "Sortant" },
+  relance: { t: "Relance envoyée",        i: "↻",  c: "out", sens: "Sortant" },
+  mailE:   { t: "Email envoyé",           i: "✉",  c: "out", sens: "Sortant" },
+  appelS:  { t: "Appel sortant",          i: "☎",  c: "out", sens: "Sortant" },
+  msgS:    { t: "Message laissé",         i: "💬", c: "out", sens: "Sortant" },
+  rep:     { t: "Réponse reçue",          i: "↩",  c: "in",  sens: "Entrant" },
+  accuse:  { t: "Accusé de réception",    i: "✓",  c: "in",  sens: "Entrant" },
+  mailR:   { t: "Email reçu",             i: "✉",  c: "in",  sens: "Entrant" },
+  appelE:  { t: "Appel entrant",          i: "☎",  c: "in",  sens: "Entrant" },
+  vocal:   { t: "Message vocal reçu",     i: "🎙", c: "in",  sens: "Entrant" },
+  refus:   { t: "Refus reçu",             i: "✕",  c: "neg", sens: "Entrant" },
+  entP:    { t: "Entretien présentiel",   i: "🤝", c: "rdv", sens: "Rendez-vous" },
+  entV:    { t: "Entretien visio",        i: "🎥", c: "rdv", sens: "Rendez-vous" },
+  entT:    { t: "Entretien téléphonique", i: "☎",  c: "rdv", sens: "Rendez-vous" },
+  rdvFT:   { t: "Rendez-vous conseiller", i: "🏛", c: "rdv", sens: "Rendez-vous" },
+  visite:  { t: "Visite sur place",       i: "🚪", c: "out", sens: "Sortant" },
+  salon:   { t: "Salon / forum",          i: "🎪", c: "rdv", sens: "Rendez-vous" },
+  action:  { t: "Action réalisée",        i: "✔",  c: "nte", sens: "" },
+  appel:   { t: "Appel",                  i: "☎",  c: "nte", sens: "" },
+  ft:      { t: "Démarche France Travail",i: "🏛", c: "nte", sens: "" },
+  rech:    { t: "Recherche",              i: "🔎", c: "nte", sens: "" },
+  afaire:  { t: "Action à faire",         i: "📌", c: "todo", sens: "" },
+  note:    { t: "Note",                   i: "✎",  c: "nte", sens: "" },
+  ech:     { t: "Échange",                i: "•",  c: "nte", sens: "" },
+};
+
+function _crmEvtTexte(i) {
+  const r = i.raw || {};
+  return _crmNorm([i.titre, r.notes, r.visit_notes, r.next_step].filter(Boolean).join(" \n ")).replace(/[’`]/g, "'");
+}
+
+// Clé de CRM_EVT pour un élément (logique pure, testée). Dans le doute : « Échange ».
+function crmEvtCle(i) {
+  const t = _crmEvtTexte(i);
+  const refus = /\brefus|pas ete retenu|pas retenu|ne pas donner suite|ne pouvons (pas )?donner suite|suite (de)?favorable|ne correspond pas|regrett/.test(t)
+    && !/pas de refus/.test(t);
+  const accuse = /accuse (de )?reception|bien recu votre candidature|avons bien recu|confirmation de (votre )?candidature/.test(t);
+  if (i.src === "task") return i.bucket === "todo" ? "afaire" : (/relan/.test(t) ? "relance" : "action");
+  if (i.bucket === "todo" && i.src === "appt" && i.canal !== "entretien") return "afaire";
+  switch (i.canal) {
+    case "candidature": return "cand";
+    case "email_recu": return refus ? "refus" : accuse ? "accuse" : (i.issue === "positive" || /entretien|convocation|rencontrer/.test(t)) ? "rep" : "mailR";
+    case "email_envoye": return /relan/.test(t) ? "relance" : "mailE";
+    case "appel_sortant": return /messagerie|repondeur|laisse (un )?message|message laisse|pas de reponse|injoignable/.test(t) ? "msgS" : "appelS";
+    case "appel_entrant": return /(m'a |ma )?laisse (un )?message|vocal|messagerie|repondeur/.test(t) ? "vocal" : "appelE";
+    case "entretien":
+      if (/conseill|france travail|pole emploi|atelier|prestation|\bcre\b|accompagnement/.test(t)) return "rdvFT";
+      if (/visio|teams|zoom|google meet|\bmeet\b|skype/.test(t)) return "entV";
+      if ((i.raw && i.raw.channel === "telephone") || /entretien (telephonique|par telephone)/.test(t)) return "entT";
+      return "entP";
+    case "visite_terrain": return "visite";
+    case "salon": return "salon";
+  }
+  // Échanges sans type précis (import Excel) : on devine d'après le texte.
+  if (refus) return "refus";
+  if (accuse) return "accuse";
+  if (/entretien/.test(t) && /presentiel|s'est (tres )?bien passe|entretien (passe|effectue)|mode : presentiel/.test(t)) return /visio|teams|zoom/.test(t) ? "entV" : "entP";
+  if (/reception d'un appel|appel recu de/.test(t)) return "appelE";
+  if (/reception d'un (e-?)?mail|mail recu de/.test(t)) return refus ? "refus" : "mailR";
+  if (/(m'a |ma )laisse (un )?message|message vocal|messagerie vocale/.test(t)) return "vocal";
+  if (/laisse (un )?message|tombe sur (la |sa )?messagerie|repondeur/.test(t)) return "msgS";
+  if (/(m'a|ma) (re)?(appele|telephone|rappele|contacte par telephone)|retour employeur \(phone\)|appel (recu|entrant)|au cours de l'appel/.test(t)) return "appelE";
+  if (/je l'ai (re)?(appele|rappele|contacte)|j'ai (re)?(appele|telephone|rappele)|appel sortant/.test(t)) return "appelS";
+  if (/relan/.test(t)) return "relance";
+  const titre = _crmNorm(i.titre || "").replace(/^[^a-z0-9]+/, "");
+  if (/^(appel|call)\b/.test(titre)) return "appel";
+  if (/france travail|pole emploi/.test(_crmNorm(i.company)) || /releve de situation|fin de droits?|\bare\b|admission|pmsmp|\bcff\b|declaration fiscale|services prescrits|entretien d'accompagnement|synthese echange/.test(titre)) return "ft";
+  if (/gestion e?-?mails?|rech?e?r?che|checks? offres|envoie? de cv|projets? pro/.test(titre)) return "rech";
+  if (/(mail|courriel)/.test(t) && /(recu|m'a ecrit|m'a repondu|reponse)/.test(t)) return "mailR";
+  if (/(mail|courriel)/.test(t) && /(envoye|ecrit|transmis)/.test(t)) return "mailE";
+  if (/abandon|sans suite|en dernier recours/.test(t)) return "note";
+  return "ech";
+}
+function crmEvtTitre(i) { return CRM_EVT[crmEvtCle(i)].t; }
+
+// Notes d'un envoi (1.48) : nouveau format « Libellé : valeur » (docs/FORMAT_FICHE_ENVOI.md) et ancien « Clé=valeur ».
+// Rend { champs: [[libellé, valeur]], lettre, reste } ; le technique (SHA256, chemins, id_envoi) est écarté.
+function crmLireNotesEnvoi(notes) {
+  const txt = String(notes || "").split(/\n--- tra[çc]abilit[ée] ---/i)[0];
+  const lignes = txt.split(/\r?\n/);
+  const champs = new Map(), reste = [];
+  let lettre = null;
+  const nomFichier = v => String(v || "").split(/[\\/]/).pop().trim();
+  const poser = (k, v) => { v = String(v || "").trim(); if (v && !champs.has(k)) champs.set(k, v); };
+  const ANCIEN = {
+    poste: "Offre", offre: "_lien", source: "Source", destinataire: "Destinataire",
+    lettre: "Lettre de motivation", "lettre pdf": "Lettre de motivation", cv: "CV envoyé",
+    "référence de dépôt": "_depot", "reference de depot": "_depot", preuve: "_preuve",
+    canal: "Envoyée par", "envoi confirmé (paris)": "Date d'envoi",
+  };
+  for (let n = 0; n < lignes.length; n++) {
+    const l = lignes[n];
+    if (lettre !== null) { lettre.push(l); continue; }
+    if (/^\s*lettre envoy[ée]e\s*:\s*$/i.test(l)) { lettre = []; continue; }
+    let m = l.match(/^\s*([^=:\n]{2,40}?)\s+:\s+(.+)$/);
+    if (m && !/^https?$/i.test(m[1])) { poser(m[1].trim(), m[1].trim().toLowerCase() === "lettre de motivation" || /^cv/i.test(m[1]) ? nomFichier(m[2]) : m[2]); continue; }
+    m = l.match(/^\s*([^=\n]{1,40})=(.*)$/);
+    if (m) {
+      const k = m[1].trim().toLowerCase();
+      if (/^sha256|^id_envoi$|^gmail id$|^fil gmail$|^type$/.test(k)) continue;
+      const cible = ANCIEN[k];
+      if (!cible) continue;
+      if (cible === "Lettre de motivation" || cible === "CV envoyé") poser(cible, nomFichier(m[2]));
+      else if (cible === "_preuve") poser("_preuve", "1");
+      else poser(cible, m[2]);
+      continue;
+    }
+    const env = l.match(/^\s*envoy[ée]e le (\S+) via (.+?)(?: \(canal [^)]*\))?\s*$/i);
+    if (env) { poser("Envoyée par", env[2].replace(/^le /, "")); continue; }
+    if (/^\s*lettre coll[ée]e/i.test(l)) { poser("_collee", "1"); continue; }
+    const a = l.match(/envoy[ée]e à ([^\s·]+@[^\s·]+)/i);
+    if (a) poser("Destinataire", a[1]);
+    if (l.trim()) reste.push(l.trim());
+  }
+  if (champs.has("_preuve") || champs.has("_depot")) {
+    const depot = champs.get("_depot");
+    poser("Preuve d'envoi", "✓ Enregistrée" + (depot ? " · dépôt « " + depot + " »" : ""));
+  }
+  if (champs.has("_collee") && !champs.has("Lettre de motivation")) poser("Lettre de motivation", "Collée en texte dans le formulaire");
+  const ordre = ["Offre", "Source", "Destinataire", "Envoyée par", "CV envoyé", "Lettre de motivation", "Preuve d'envoi"];
+  const liste = Array.from(champs.entries()).filter(([k]) => !k.startsWith("_"))
+    .sort((x, y) => (ordre.indexOf(x[0]) + 1 || 99) - (ordre.indexOf(y[0]) + 1 || 99));
+  return { champs: liste, lettre: lettre ? lettre.join("\n").trim() : "", reste: reste.join("\n").trim() };
+}
+
+function _crmDateLongue(d, avecHeure) {
+  if (!d) return "Sans date";
+  const j = d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  const h = d.getHours() || d.getMinutes() ? d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }).replace(":", " h ") : "";
+  return j + (avecHeure && h ? " à " + h : "");
+}
+
+// Statut affiché d'une candidature, déduit de l'historique (1.48 : plus de bouton de statut).
+function crmStatutFiche(cand) {
+  if (!cand) return null;
+  if (cand.candStatut === "embauche") return { k: "embauche", l: "Embauché", i: "🎉" };
+  if (cand.candStatut === "sans_suite") return { k: "sans_suite", l: "Sans suite", i: "📁" };
+  const k = crmTdbClasse(cand);
+  return k === "refus" ? { k, l: "Refusée", i: "✕" } : k === "entretien" ? { k, l: "Entretien", i: "🤝" }
+    : k === "reponse" ? { k, l: "Réponse reçue", i: "↩" } : { k: "ghostee", l: "En cours · sans réponse", i: "⏳" };
+}
+
+window._tdbEvt = null;     // événement ouvert en vignette (id), null = liste
+window._tdbMenu = false;   // menu ✏️ ouvert
+window._tdbTout = false;   // historique complet déplié
+window._tdbCarte = false;  // carte dépliée
+
+function _tdbItemChoisi() {
+  const S = window._crm, id = window._tdbFicheAffichee;
+  if (S && id && id.startsWith("d:")) return S.dossierByKey.get(id.slice(2)) ? { src: "dossier", id, dossier: id.slice(2) } : null;
+  return S && id ? (S.itemById.get(id) || S.items.find(i => i.id === id) || null) : null;
+}
+function _tdbRedessinerFiche(enHaut) {
+  const el = document.getElementById("kd-tdb-fiche");
+  if (!el) { _simpleRedessiner(); return; }
+  el.innerHTML = _tdbFiche(_tdbItemChoisi());
+  if (enHaut) el.scrollTop = 0;
+  if (window._tdbCarte) _tdbRemplirCarte();
+}
+function tdbEvt(id) { window._tdbEvt = id; window._tdbMenu = false; _tdbRedessinerFiche(true);  _crmNavSync(); }
+function tdbEvtRetour() { window._tdbEvt = null; _tdbRedessinerFiche(true);  _crmNavSync(); }
+function tdbMenu(ev, ouvrir) {
+  if (ev) ev.stopPropagation();
+  window._tdbMenu = ouvrir === undefined ? !window._tdbMenu : ouvrir;
+  const m = document.getElementById("kd-f-menu");
+  if (m) { m.hidden = !window._tdbMenu; const b = document.getElementById("kd-f-menu-btn"); if (b) b.setAttribute("aria-expanded", String(window._tdbMenu)); if (window._tdbMenu) { const p = m.querySelector("button"); if (p) p.focus(); } }
+}
+function tdbToutVoir() { window._tdbTout = true; _tdbRedessinerFiche(false); }
+function tdbCarte() { window._tdbCarte = !window._tdbCarte; _tdbRedessinerFiche(false); }
+function _tdbRemplirCarte() {
+  const it = _tdbItemChoisi(), S = window._crm;
+  const d = it && S && S.dossierByKey.get(it.dossier);
+  if (!d || !document.getElementById("kd-f-lieu")) return;
+  if (typeof _crmChargerLieux === "function") _crmChargerLieux();
+  _crmRemplirLieu(d, "kd-f-lieu");
+}
+function tdbFermerFiche() {
+  window._tdbEvt = null;
+  if (window._simpleEcran === "entreprises") { window._entSel = null; _simpleRenderEntreprises(); }
+  else { window._tdbSel = null; _simpleRenderAujourdhui(); }
+  _crmNavSync();
+}
+if (typeof document !== "undefined" && document.addEventListener) {
+  document.addEventListener("click", e => { if (window._tdbMenu && !(e.target.closest && e.target.closest(".kd-f-menu-zone"))) tdbMenu(null, false); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && window._tdbMenu) tdbMenu(null, false); });
+}
+
+// Vignette complète d'un événement.
+function _tdbVignette(i, ctx) {
+  const k = crmEvtCle(i), E = CRM_EVT[k], r = i.raw || {};
+  const esc = _crmEsc;
+  const lignes = [];
+  let texte = null;
+  const lien = i.url && /^https?:/i.test(i.url) ? i.url : "";
+  if (k === "cand") {
+    const N = crmLireNotesEnvoi(r.notes);
+    const get = l => (N.champs.find(([x]) => x === l) || [])[1];
+    lignes.push(["Date d'envoi", esc(_crmDateLongue(i.date, true))]);
+    const poste = get("Offre") || (ctx.poste && ctx.poste !== "—" ? ctx.poste : "");
+    if (poste) lignes.push(["Offre", esc(poste)]);
+    const source = get("Source") || ({ france_travail: "France Travail", "gmail-campagne": "Campagne par email" }[r.platform] || "");
+    const voir = lien ? ` · <a href="${esc(lien)}" target="_blank" rel="noopener">${/mail\.google/.test(lien) ? "Voir le mail" : "Voir l'offre"} ↗</a>` : "";
+    if (source || voir) lignes.push(["Source", esc(source) + (source ? voir : voir.replace(/^ · /, ""))]);
+    if (get("Destinataire")) lignes.push(["Destinataire", esc(get("Destinataire"))]);
+    const par = get("Envoyée par") || ({ site_web: "Formulaire en ligne", email: "Email", courrier: "Courrier", en_personne: "En main propre" }[r.channel] || "");
+    if (par) lignes.push(["Envoyée par", esc(par)]);
+    const st = ctx.statut;
+    if (st) lignes.push(["Statut", `<span class="kd-f-chip kd-f-st-${st.k}">${st.i} ${esc(st.l)}</span>`]);
+    ["CV envoyé", "Lettre de motivation"].forEach(l => { const v = get(l); if (v) lignes.push([l, /\.(pdf|docx?|odt)$/i.test(v) ? `<span class="kd-f-fichier">📄 ${esc(v)}</span>` : esc(v)]); });
+    N.champs.filter(([l]) => !["Offre", "Source", "Destinataire", "Envoyée par", "CV envoyé", "Lettre de motivation"].includes(l))
+      .forEach(([l, v]) => lignes.push([l, l === "Preuve d'envoi" ? `<span class="kd-f-ok">${esc(v)}</span>` : esc(v)]));
+    if (N.lettre) texte = ["Lettre envoyée", N.lettre];
+    else if (crmTexteLisible(N.reste)) texte = ["Notes", crmTexteLisible(N.reste)];
+  } else {
+    lignes.push([i.bucket === "todo" ? "Prévu le" : "Date", esc(_crmDateLongue(i.date, true))]);
+    if (E.sens) lignes.push(["Sens", esc(E.sens === "Rendez-vous" ? "Rendez-vous" : E.sens === "Entrant" ? "Entrant — ils m'ont contacté" : "Sortant — j'ai contacté")]);
+    if (i.qui) lignes.push(["Avec", esc(i.qui)]);
+    if (i.src === "task") lignes.push(["État", i.bucket === "todo" ? (i.date && i.date < new Date() ? "À faire · en retard" : "À faire") : "Fait"]);
+    const res = i.resultat && CRM_RESULTAT[i.resultat];
+    if (res) lignes.push(["Résultat", `${res.emoji} ${esc(res.label)}`]);
+    if (r.next_step) lignes.push(["Et après ?", esc(r.next_step)]);
+    if (lien) lignes.push(["Lien", `<a href="${esc(lien)}" target="_blank" rel="noopener">Ouvrir ↗</a>`]);
+    if (i.legacy) lignes.push(["Origine", i.src === "job-email" ? "E-mail indexé · lecture seule" : "Ancien historique · lecture seule"]);
+    const C = _crmCampagne();
+    const brut = r.notes || r.visit_notes || "";
+    const humain = crmTexteLisible(C && C.texteHumain ? C.texteHumain(brut) : brut);
+    const titre = _simpleTitreAccueil(i);
+    const titreN = _crmNorm(titre).replace(/^[^a-z0-9]+/, "");
+    if (titreN && titreN !== _crmNorm(E.t) && !/^(echange|appel|call|email|e-mail|rendez-vous|candidature)\b/.test(titreN)) lignes.splice(1, 0, ["Objet", esc(titre)]);
+    if (humain) texte = [k === "entP" || k === "entV" || k === "entT" ? "Compte rendu" : k === "note" ? "Ce qui a été noté" : "Ce qui s'est dit", humain];
+    else if (i.resume && i.src !== "appt") texte = ["Détail", i.resume];
+  }
+  const modifier = i.legacy ? "" : `${i.src === "task" ? "crmActionForm" : "crmEchangeForm"}(null,'${esc(i.id)}')`;
+  return `<div class="kd-f-back">
+      <button class="btn btn-ghost btn-sm" onclick="tdbEvtRetour()">← Retour</button>
+      <span class="kd-f-ctx">${esc(ctx.nom)}${ctx.poste && ctx.poste !== "—" ? " · " + esc(ctx.poste) : ""}</span>
+      ${modifier ? `<button class="kd-f-ibtn" onclick="${modifier}" title="Modifier cet événement" aria-label="Modifier cet événement">✏️</button>` : ""}
+      ${!i.legacy && i.src === "task" && i.bucket === "done" ? `<button class="btn btn-ghost btn-sm" onclick="crmRouvrirAction('${esc(i.id)}')">Rouvrir</button>` : ""}
+      ${!i.legacy && i.src === "appt" && i.canal !== "candidature" && i.statut === "scheduled" ? `<button class="btn btn-ghost btn-sm" onclick="crmAnnulerRdv('${esc(i.id)}')">Annuler le rendez-vous</button>` : ""}
+    </div>
+    <div class="kd-f-vtete kd-f-${E.c}"><span class="kd-f-ei" aria-hidden="true">${E.i}</span>
+      <div><h3>${esc(E.t)}</h3><div class="kd-f-vsous">${esc(i.date ? _crmJour(i.date) + (i.date.getHours() || i.date.getMinutes() ? " · " + i.date.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) : "") : "Sans date")}${E.sens ? " · " + esc(E.sens.toLowerCase()) : ""}</div></div></div>
+    <dl class="kd-f-grille">${lignes.map(([l, v]) => `<dt>${esc(l)}</dt><dd>${v}</dd>`).join("")}</dl>
+    ${texte ? `<div class="kd-f-texte"><h4>${esc(texte[0])}</h4><div class="kd-f-boite">${esc(texte[1])}</div></div>` : ""}`;
+}
+
+const TDB_FIL_MAX = 30;
+function _tdbFiche(it) {
+  const S = window._crm;
+  if (!it) return `<p class="kd-act-aucune">Choisir un élément dans la liste.</p>`;
+  const esc = _crmEsc;
+  const reel = k => k && k !== CRM_SANS_DOSSIER && S.dossierByKey && S.dossierByKey.get(k);
+  const ent = it.src === "dossier";   // 1.49 : fiche entreprise (page Entreprises)
+  const candId = ent ? null : it.src === "appt" && it.canal === "candidature" ? it.id : it.candId;
+  const cand = candId && S.itemById ? S.itemById.get(candId) || null : null;
+  const d = reel((cand || it).dossier) || null;
+  if (ent && !d) return `<p class="kd-act-aucune">Choisir une entreprise dans la liste.</p>`;
+
+  // Fil : historique de l'offre, sinon de l'entreprise, sinon l'élément seul.
+  let fil = cand && d ? crmHistoriqueCandidature(S.items, cand.id) : d ? d.items.slice() : [it];
+  fil = fil.filter(i => !i._jumelle).sort((x, y) => (y.date ? y.date.getTime() : 0) - (x.date ? x.date.getTime() : 0));
+  const aFaire = fil.filter(i => i.bucket === "todo").sort((x, y) => (x.date ? x.date.getTime() : 9e15) - (y.date ? y.date.getTime() : 9e15));
+  const fait = fil.filter(i => i.bucket !== "todo");
+
+  const nom = (d && d.nom) || it.company || "";
+  const poste = cand ? _simplePoste(cand, nom) : "";
+  const quoi = ent ? "" : cand ? (poste && poste !== "—" ? poste : "Candidature") : _simpleTitreAccueil(it);
+  const statut = ent ? CRM_ENT_CATS[crmEntCategorie(d)] && { k: "ent-" + crmEntCategorie(d), l: CRM_ENT_CATS[crmEntCategorie(d)].chip, i: "" } : crmStatutFiche(cand);
+  const ctx = { nom: nom || "Sans entreprise", poste: cand ? poste : quoi, statut };
+
+  // Vignette ouverte ?
+  const ouvert = window._tdbEvt && (fil.find(i => i.id === window._tdbEvt) || (window._tdbEvt === it.id ? it : null));
+  if (ouvert) return `<div class="kd-f">${_tdbVignette(ouvert, ctx)}</div>`;
+  window._tdbEvt = null;
+
+  const ka = d ? esc(d.key) : "", kc = cand ? esc(cand.id) : "";
+  const company = d ? null : esc(it.company || "");
+  const comp = d && d.companyId && S.companies ? S.companies.find(c => c.id === d.companyId) : null;
+  const ville = (d && d.city) || (comp && comp.city) || "";
+  const contacts = (S.contacts || []).filter(c => d && d.companyId && c.company_id === d.companyId);
+  const mobile = _tdbMobile();
+
+  // Menu ✏️ : ajouter, modifier, statut final.
+  const M = [];
+  M.push([d ? `crmEchangeForm('${ka}', null, {candidature:'${kc}'})` : `crmEchangeForm(null, null, {company:'${company}'})`, "＋", "Ajouter un échange"]);
+  M.push([d ? `crmActionForm('${ka}', null, {candidature:'${kc}'})` : `crmActionForm(null, null, {company:'${company}'})`, "📌", "Ajouter une action à faire"]);
+  M.push(null);
+  if (cand && !cand.legacy) M.push([`crmEchangeForm(null,'${kc}')`, "✏️", "Modifier la candidature"]);
+  else if (!cand && !it.legacy) M.push([`${it.src === "task" ? "crmActionForm" : "crmEchangeForm"}(null,'${esc(it.id)}')`, "✏️", "Modifier cet élément"]);
+  if (d && _crmDossierReel(d)) M.push([`crmCompanyForm('${ka}')`, "🏢", "Modifier la fiche entreprise"]);
+  if (d && d.companyId) M.push([`crmContactForm('${esc(d.companyId)}')`, "👤", "Ajouter un contact"]);
+  if (ent && d.companyId) M.push([`crmMergeForm('${ka}')`, "🔗", "Fusionner un doublon"]);
+  if (cand && !cand.legacy && d) {
+    M.push(null);
+    M.push([`crmCandStatut('${ka}','reponse','${kc}')`, "💬", "Réponse reçue"]);
+    M.push([`crmCandStatut('${ka}','entretien','${kc}')`, "📅", "Entretien"]);
+    M.push([`crmCandStatut('${ka}','refus','${kc}')`, "✉️", "Refus"]);
+    if (crmTdbEtape(cand) === "attente") M.push([`crmRelancer('${kc}')`, "↗", "Relancer"]);
+    if (["sans_suite", "embauche"].includes(cand.candStatut)) M.push([`crmCandStatut('${ka}','envoyee','${kc}')`, "↺", "Remettre en cours"]);
+    if (cand.candStatut !== "sans_suite") M.push([`crmCandStatut('${ka}','sans_suite','${kc}')`, "📁", "Marquer sans suite"]);
+    if (cand.candStatut !== "embauche") M.push([`crmCandStatut('${ka}','embauche','${kc}')`, "🎉", "Marquer embauché"]);
+  }
+  const menu = `<div class="kd-f-menu-zone">
+      <button class="kd-f-ibtn" id="kd-f-menu-btn" onclick="tdbMenu(event)" title="Modifier · ajouter" aria-label="Modifier ou ajouter" aria-haspopup="menu" aria-expanded="${!!window._tdbMenu}">✏️</button>
+      <div class="kd-f-menu" id="kd-f-menu" role="menu"${window._tdbMenu ? "" : " hidden"}>
+        ${M.map(m => m ? `<button role="menuitem" onclick="tdbMenu(null,false);${m[0]}"><span aria-hidden="true">${m[1]}</span>${esc(m[2])}</button>` : `<div class="kd-f-menu-sep" role="separator"></div>`).join("")}
+      </div>
+    </div>`;
+
+  const evt = i => {
+    const k = crmEvtCle(i), E = CRM_EVT[k];
+    const todo = i.bucket === "todo", retard = todo && i.date && i.date < new Date();
+    const titre = todo && i.src === "task" ? _simpleTitreAccueil(i) || E.t : E.t;
+    return `<li class="kd-f-ev kd-f-${E.c}" onclick="tdbEvt('${esc(i.id)}')" onkeydown="if(event.key==='Enter')tdbEvt('${esc(i.id)}')" tabindex="0" title="Voir le détail">
+        <span class="kd-f-ei" aria-hidden="true">${E.i}</span>
+        <span class="kd-f-et">${esc(titre)}</span>
+        <span class="kd-f-ed${retard ? " kd-rouge" : ""}">${i.date ? _crmJourCourt(i.date) : "Sans date"}</span>
+        ${todo && i.src === "task" ? `<button class="kd-check" title="C'est fait" aria-label="Marquer fait" onclick="event.stopPropagation();crmFait('${esc(i.id)}')">✓</button>` : `<span class="kd-f-chev" aria-hidden="true">›</span>`}
+      </li>`;
+  };
+  const max = window._tdbTout ? Infinity : TDB_FIL_MAX;
+  // 1.49 : fiche entreprise → ses offres, chacune ouvre sa fiche au tableau de bord.
+  const offres = ent ? d.items.filter(i => i.src === "appt" && i.canal === "candidature" && !i._jumelle)
+    .sort((x, y) => (y.date ? y.date.getTime() : 0) - (x.date ? x.date.getTime() : 0)) : [];
+  const offresHtml = !ent || !offres.length ? "" : `<h4 class="kd-f-sec">Offres · ${offres.length}</h4>` + (offres.length
+    ? `<ul class="kd-f-offres">${offres.map(c => { const st = crmStatutFiche(c), p = _simplePoste(c, d.nom);
+        return `<li class="kd-f-offre" tabindex="0" onclick="tdbOuvrirCandidature('${esc(c.id)}')" onkeydown="if(event.key==='Enter')tdbOuvrirCandidature('${esc(c.id)}')" title="Ouvrir la fiche de cette candidature">
+          <span class="kd-f-om"><b>${esc(p && p !== "—" ? p : "Candidature")}</b><small>Envoyée le ${c.date ? _crmJour(c.date) : "—"}</small></span>
+          <span class="kd-f-chip kd-f-st-${st.k}">${st.i} ${esc(st.l)}</span><span class="kd-f-chev" aria-hidden="true">›</span></li>`; }).join("")}</ul>`
+    : `<p class="kd-f-vide">Aucune candidature</p>`);
+
+  return `<div class="kd-f">
+      ${mobile ? `<div class="kd-f-back"><button class="btn btn-ghost btn-sm" onclick="tdbFermerFiche()">← Liste</button></div>` : ""}
+      <div class="kd-f-tete">
+        <span class="kd-f-logo">${_crmLogo(d ? d.companyId : it.companyId, nom || "?", 44)}</span>
+        <div class="kd-f-id">
+          <h3>${esc(nom || "Sans entreprise")}</h3>
+          <div class="kd-f-poste">${esc(quoi || "")}${statut ? ` <span class="kd-f-chip kd-f-st-${statut.k}">${statut.i ? statut.i + " " : ""}${esc(statut.l)}</span>` : ""}</div>
+          <div class="kd-f-lieu">
+            ${ville ? `<span>📍 ${esc(ville)}</span>` : ""}
+            ${d && _crmDossierReel(d) ? `<button class="kd-f-lien" onclick="tdbCarte()" aria-expanded="${!!window._tdbCarte}">${window._tdbCarte ? "Masquer la carte" : "Voir la carte"}</button>` : ""}
+            ${!ent && d && _crmDossierReel(d) ? `<button class="kd-f-lien" onclick="entOuvrir('${ka}')">🏢 Fiche entreprise</button>` : ""}
+          </div>
+        </div>
+        ${menu}
+      </div>
+      ${window._tdbCarte && d ? `<div id="kd-f-lieu" class="crm-lieu kd-f-carte"></div>` : ""}
+      ${d ? `<div class="kd-f-contacts"><span aria-hidden="true">👤</span>
+          <span class="kd-f-cv">${contacts.length ? contacts.map(c => `<span><button class="kd-f-lien kd-f-contact" onclick="crmContactForm('${esc(d.companyId || "")}','${esc(c.id)}')" title="${esc(c.role || "")}">${esc(c.full_name || "Contact")}${c.role ? ` <small>· ${esc(c.role)}</small>` : ""}</button>${c.phone ? ` · <a href="tel:${esc(c.phone.replace(/[^+\d]/g, ""))}">${esc(c.phone)}</a>` : ""}${c.email ? ` · <a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : ""}${c.linkedin && /^https?:\/\//i.test(c.linkedin) ? ` · <a href="${esc(c.linkedin)}" target="_blank" rel="noopener">LinkedIn</a>` : ""}</span>`).join("")
+            : `<small>Aucun contact</small>`}</span>
+          ${d.companyId ? `<button class="kd-f-lien kd-f-ajout" onclick="crmContactForm('${esc(d.companyId)}')">＋ Ajouter</button>` : ""}
+        </div>` : ""}
+      ${offresHtml}
+      ${aFaire.length ? `<h4 class="kd-f-sec">À faire</h4><ul class="kd-f-fil kd-f-todo">${aFaire.map(evt).join("")}</ul>` : ""}
+      <h4 class="kd-f-sec">Historique · ${fait.length}</h4>
+      ${fait.length ? `<ul class="kd-f-fil">${fait.slice(0, max).map(evt).join("")}</ul>` : `<p class="kd-act-aucune">Rien encore.</p>`}
+      ${fait.length > max ? `<button class="kd-f-lien kd-f-plus" onclick="tdbToutVoir()">Voir les ${fait.length - max} plus anciens</button>` : ""}
+    </div>`;
+}
+
+function crmTdbAfficherPlus() {
+  window._tdbLimite = (window._tdbLimite || 300) + 300;
+  _simpleRenderAujourdhui();
+}
+
 function _simpleRenderAujourdhui() {
   const root = document.getElementById("simple-root");
   const S = window._crm;
   if (!root || !S) return;
   const now = new Date();
-  const A = crmActiviteRecente(S.items, window._actPeriode, now, window._actPlage);
-  const MAX = 200;
+  const T = crmTdbCategories(S.items, window._actPeriode, now, window._actPlage);
+  const A = T.A, L = T.listes;
+  const MAX = window._tdbLimite || 300;
+  window._tdbCat = TDB_CATS_ANCIENNES[window._tdbCat] || window._tdbCat;
+  if (!TDB_CATS[window._tdbCat]) window._tdbCat = "afaire";
+  const cat = window._tdbCat, K = TDB_CATS[cat];
 
-  const todo = S.items.filter(i => i.bucket === "todo")
-    .sort((a, b) => (a.date ? a.date.getTime() : 9e15) - (b.date ? b.date.getTime() : 9e15));
-  const SR = crmSansReponse(S.items, window._actPeriode, now, window._actPlage);
-  // 1.45 : la carte « Candidatures envoyées » suit la période choisie (date d'envoi).
-  const envoyees = A.candidatures;
-
-  const voir = it => `crmVoirActivite('${_crmEsc(it.id)}')`;
-  const sub = parts => parts.filter(Boolean).join(`<span class="kd-li-sep" aria-hidden="true"> · </span>`);
+  const choisir = it => `tdbChoisir('${_crmEsc(it.id)}')`;
+  const sub = _tdbSub;
   const ligne = _tdbLi;
-  const nomHtml = (it, taille) => it.company ? _crmIdentite(it.companyId, it.company, taille) : "";
+  const nomHtml = it => it.company ? _crmIdentite(it.companyId, it.company) : "";
   const quand = (d, cls = "") => `<span class="kd-li-date${cls}">${d}</span>`;
-  const aucune = `<p class="kd-act-aucune">Aucune</p>`;
-  const plus = (n, cible) => n > MAX ? `<button class="kd-plus kd-plus-table" onclick="${cible}">+ ${n - MAX}</button>` : "";
+  const aucune = `<p class="kd-act-aucune">Rien dans cette catégorie sur la période.</p>`;
+  // 1.49 : recherche dans la catégorie (entreprise, poste, contact, notes).
+  const q = _crmNorm(window._tdbQuery || "");
+  const trouve = it => !q || _crmNorm([it.company, it.titre, it.qui, it.resume].join(" ")).includes(q);
+  let sel = window._tdbSel;
+  const on = it => it.id === sel ? "kd-li-on" : "";
 
-  // Réponses reçues
-  const ligneReponse = r => ligne({
-    ouvrir: voir(r.it),
-    titre: _crmIdentite(r.it.companyId, r.it.company || "Sans entreprise"),
-    sub: sub([_crmEsc(_simplePoste(r.cand, r.it.company)).replace(/^—$/, ""), `<span class="kd-li-resume">${_crmEsc(r.resume)}</span>`,
-      r.suite ? `<span class="kd-li-suite">→ ${_crmEsc(r.suite)}</span>` : ""]),
-    side: quand(_crmActJour(r.date) + (_crmHeure(r.date) ? " · " + _crmHeure(r.date) : "")) + (_simplePill(r.issue) || ""),
-  });
-  const TRI_REP = [
-    { k: "entreprise", label: "Entreprise", val: r => r.it.company || "" },
-    { k: "poste", label: "Poste", val: r => _kdPosteTri(_simplePoste(r.cand, r.it.company)) },
-    { k: "date", label: "Date", type: "date", cote: "side", val: r => r.date },
-    { k: "statut", label: "Statut", cote: "side", val: r => _kdLibelleStatut(r.issue) },
-  ];
-  const reponses = A.reponses.length ? _kdTrier("tdb-reponses", A.reponses, TRI_REP).map(ligneReponse).join("") : aucune;
-
-  // Actions à faire : en retard d'abord (date rouge), puis à venir, puis sans date.
-  const ouvrirItem = it => it.legacy ? `crmOpenDossier('${_crmEsc(it.dossier)}')` : it.src === "task" ? `crmActionForm(null,'${_crmEsc(it.id)}')` : `crmEchangeForm(null,'${_crmEsc(it.id)}')`;
-  const ligneTodo = it => {
-    const retard = it.date && _crmJoursDepuis(it.date) < 0;
-    const titre = _simpleTitreAccueil(it);
-    return ligne({
-      ouvrir: ouvrirItem(it),
-      lead: it.src === "task"
-        ? `<button class="kd-check" title="C'est fait" aria-label="Marquer fait : ${_crmEsc(it.company || "")} · ${_crmEsc(titre)}" onclick="event.stopPropagation();crmFait('${_crmEsc(it.id)}')">✓</button>`
-        : `<span class="kd-check vide" aria-hidden="true">${(CRM_CANAL[it.canal] || CRM_CANAL.autre).emoji}</span>`,
-      titre: it.company ? _crmIdentite(it.companyId, it.company) : `<strong>${_crmEsc(titre || "Action")}</strong>`,
-      sub: it.company ? _crmEsc(titre) : "",
-      side: quand(it.date ? _crmJour(it.date) : "Sans date", ` kd-echeance${retard ? " kd-rouge" : ""}`),
-    });
-  };
-  const TRI_TODO = [
-    { k: "entreprise", label: "Entreprise", val: it => it.company || "" },
-    { k: "action", label: "Action", val: it => _simpleTitreAccueil(it) },
-    { k: "echeance", label: "Échéance", type: "date", premier: "asc", cote: "side", val: it => it.date },
-  ];
-  const aFaire = todo.length ? _kdTrier("tdb-afaire", todo, TRI_TODO).slice(0, MAX).map(ligneTodo).join("") + plus(todo.length, "window._crmTab='todo';navigate('suivi')") : aucune;
-
-  // Candidatures envoyées pendant la période : entreprise, poste, date d'envoi, statut.
-  const ligneCours = it => {
-    const poste = _simplePoste(it, it.company);
-    return ligne({
-      ouvrir: it.src === "appt" ? `crmOuvrirCandidature('${_crmEsc(it.id)}')||${voir(it)}` : voir(it),
+  // ── Colonne 2 : lignes selon la catégorie ──
+  const construire = () => {
+  let lignes = "", tri = "", visibles = [];
+  if (K.groupe === "cand") {
+    const TRI = [
+      { k: "entreprise", label: "Entreprise", val: it => it.company || "" },
+      { k: "poste", label: "Poste", val: it => _kdPosteTri(_simplePoste(it, it.company)) },
+      { k: "date", label: "Envoyée le", type: "date", cote: "side", val: it => _crmActDate(it) },
+    ];
+    // 1.49 : sans réponse → « J+N » (jours d'attente) ; sinon l'étape.
+    const pill = it => { const k = crmTdbEtape(it);
+      if (k === "attente") { const j = it.date ? Math.max(0, -_crmJoursDepuis(it.date)) : 0;
+        return `<span class="kd-tdb-etat kd-jp${j >= 15 ? " kd-jp-r" : j >= 7 ? " kd-jp-o" : ""}" title="${j} jour${j > 1 ? "s" : ""} sans réponse">${j} j sans réponse</span>`; }
+      const st = crmStatutFiche(it);
+      return `<span class="kd-tdb-etat kd-f-st-${st.k}">${st.i} ${_crmEsc(st.l)}</span>`; };
+    const Lc = L[cat].filter(trouve);
+    visibles = Lc.length ? _kdTrier("tdb-" + cat, Lc, TRI).slice(0, MAX) : [];
+    lignes = visibles.map(it => { const poste = _simplePoste(it, it.company);
+      return ligne({ ouvrir: choisir(it), cls: on(it),
+        titre: _crmIdentite(it.companyId, it.company || "Sans entreprise"),
+        sub: poste && poste !== "—" ? _crmEsc(poste) : "",
+        side: quand(_crmJourCourt(_crmActDate(it))) + pill(it) }); }).join("");
+    tri = visibles.length ? _kdTriBarre("tdb-" + cat, TRI, true) : "";
+  } else if (cat === "prochains") {
+    visibles = L.prochains.filter(trouve).slice(0, MAX);
+    lignes = visibles.map(it => ligne({ouvrir: choisir(it), cls:on(it),
       titre: _crmIdentite(it.companyId, it.company || "Sans entreprise"),
-      sub: poste && poste !== "—" ? _crmEsc(poste) : "",
-      side: quand(_crmJourCourt(_crmActDate(it))) + ((it.candStatut && _simplePill(it.candStatut)) || ""),
-    });
-  };
-  const TRI_COURS = [
-    { k: "entreprise", label: "Entreprise", val: it => it.company || "" },
-    { k: "poste", label: "Poste", val: it => _kdPosteTri(_simplePoste(it, it.company)) },
-    { k: "date", label: "Envoyée le", type: "date", cote: "side", val: it => _crmActDate(it) },
-    { k: "statut", label: "Statut", cote: "side", val: it => it.candStatut ? _kdLibelleStatut(it.candStatut) : "" },
-  ];
-  const cours = envoyees.length ? _kdTrier("tdb-encours", envoyees, TRI_COURS).slice(0, MAX).map(ligneCours).join("") + plus(envoyees.length, "navigate('candidatures')") : aucune;
-
-  // Ghosté (1.41, renommée 1.42) : démarches restées sans aucune réponse humaine plus de 30 jours après (règle : crmSansReponseTout).
-  const ligneSR = r => {
-    const t = CRM_SR_TYPES[r.type] || CRM_SR_TYPES.relance;
-    const objet = r.type === "candidature" ? _simplePoste(r.it, r.it.company) : r.type === "relance" ? "" : _simpleTitreAccueil(r.it);
-    return ligne({
-      ouvrir: voir(r.it),
-      lead: `<span class="kd-li-type" title="${_crmEsc(t.label)}" aria-hidden="true">${t.emoji}</span>`,
-      titre: _crmIdentite(r.it.companyId, r.it.company || "Sans entreprise"),
-      sub: sub([_crmEsc(t.label), objet && objet !== "—" && _crmNorm(objet) !== _crmNorm(t.label) ? _crmEsc(objet) : "",
-        r.type === "candidature" && crmCandidatureHistorique(r.it) ? `<span class="kd-li-histo" title="Importée de l'ancien tableau Excel : la réponse n'y était pas suivie">historique</span>` : ""]),
-      side: quand(_crmJour(r.date)) + `<span class="kd-li-attente" title="Jours depuis la démarche">${r.jours} j</span>`,
-    });
-  };
-  const TRI_SR = [
-    { k: "entreprise", label: "Entreprise", val: r => r.it.company || "" },
-    { k: "demarche", label: "Démarche", val: r => (CRM_SR_TYPES[r.type] || {}).label || "" },
-    { k: "date", label: "Date", type: "date", cote: "side", val: r => r.date },
-    { k: "attente", label: "Attente", type: "nombre", cote: "side", val: r => r.jours },
-  ];
-  const srResume = SR.liste.length ? `<p class="kd-sr-resume">${[
-    SR.candidatures ? _crmPl(SR.candidatures, "candidature", "candidatures") + (SR.historiques ? ` (dont ${SR.historiques} ${SR.historiques > 1 ? "historiques" : "historique"})` : "") : "",
-    SR.autres ? _crmPl(SR.autres, "relance, message ou appel", "relances, messages ou appels") : ""].filter(Boolean).join(" · ")}</p>` : "";
-  const sansReponse = SR.liste.length ? srResume + _kdTrier("tdb-sansreponse", SR.liste, TRI_SR).map(ligneSR).join("") : aucune;
-
-  // Actions réalisées : lots par jour et par type, dépliables.
-  const typeDe = lot => CRM_ACT_TYPES[lot.type] || CRM_ACT_TYPES.echange;
-  const detailDe = it => { const d = it.canal === "candidature" ? _simplePoste(it, it.company) : _crmActDetail(it); return d && d !== "—" ? d : ""; };
-  const lotHtml = lot => {
-    const t = typeDe(lot);
-    const lead = `<span class="kd-li-type" aria-hidden="true">${t.emoji}</span>`;
-    if (lot.items.length === 1) {
-      const it = lot.items[0], detail = detailDe(it);
-      return ligne({
-        ouvrir: voir(it), lead,
-        titre: it.company ? nomHtml(it) : `<strong>${_crmEsc(detail || t.un)}</strong>`,
-        sub: sub([_crmEsc(t.un), it.company && _crmNorm(detail) !== _crmNorm(t.un) ? _crmEsc(detail) : ""]),
-        side: quand(_crmActJour(lot.jour)),
-      });
-    }
-    const noms = Array.from(new Set(lot.items.map(it => it.company || "Sans entreprise")));
-    const apercu = noms.slice(0, 3).join(", ") + (noms.length > 3 ? " +" + (noms.length - 3) : "");
-    const enfants = lot.items.map(it => ligne({
-      ouvrir: voir(it), cls: "kd-li-enfant",
-      titre: it.company ? nomHtml(it) : `<strong>${_crmEsc(detailDe(it) || t.un)}</strong>`,
-      sub: it.company ? _crmEsc(detailDe(it)) : "",
-    })).join("");
-    return `<details class="kd-lot" data-lot="${_crmEsc(lot.cle)}" ontoggle="crmActToggle(this)"${window._actOuverts.has(lot.cle) ? " open" : ""}>
-        <summary class="kd-li">
-          <div class="kd-li-lead">${lead}</div>
-          <div class="kd-li-main"><strong class="kd-li-nom">${_crmEsc(crmActLibelleLot(lot))}</strong><div class="kd-li-sub">${_crmEsc(apercu)}</div></div>
-          <div class="kd-li-side">${quand(_crmActJour(lot.jour))}<span class="kd-lot-chevron" aria-hidden="true"></span></div>
-        </summary>
-        <div class="kd-lot-corps">${enfants}</div>
-      </details>`;
-  };
-  const TRI_FAIT = [
-    { k: "type", label: "Type", val: lot => crmActLibelleLot(lot) },
-    { k: "entreprise", label: "Entreprise", val: lot => (lot.items.find(it => it.company) || {}).company || "" },
-    { k: "date", label: "Date", type: "date", cote: "side", val: lot => lot.jour },
-  ];
-  const realisees = A.lots.length ? _kdTrier("tdb-realisees", A.lots, TRI_FAIT).map(lotHtml).join("") : aucune;
-  const TRIS = {
-    reponses: A.reponses.length ? _kdTriBarre("tdb-reponses", TRI_REP) : "",
-    afaire: todo.length ? _kdTriBarre("tdb-afaire", TRI_TODO, true) : "",
-    encours: envoyees.length ? _kdTriBarre("tdb-encours", TRI_COURS) : "",
-    sansreponse: SR.liste.length ? _kdTriBarre("tdb-sansreponse", TRI_SR, true) : "",
-    realisees: A.lots.length ? _kdTriBarre("tdb-realisees", TRI_FAIT, true) : "",
-  };
-
-  // Mini-compteurs (dans l'en-tête de page, à droite du titre)
-  const mini = (n, un, plusieurs, cible) => `<button class="kd-mini" onclick="${cible}"><b>${n}</b> ${n > 1 ? plusieurs : un}</button>`;
-  const minis = `<div class="kd-minis">
-      ${mini(A.compteurs.candidatures, "candidature", "candidatures", "tdbBasculer('encours',true)")}
-      ${mini(A.compteurs.reponses, "réponse", "réponses", "tdbBasculer('reponses',true)")}
-      ${mini(A.compteurs.entretiens, "entretien", "entretiens", "navigate('candidatures')")}
-      ${mini(todo.length, "à faire", "à faire", "tdbBasculer('afaire',true)")}
-      <button class="kd-mini kd-mini-bilan" onclick="navigate('bilan')" title="Bilan des réponses et des efforts">Bilan →</button>
-    </div>`;
-
-  const carte = (id, titre, n, corps) => {
-    const ouverte = _tdbEstOuverte(id);
-    return `
-      <section class="kd-carte kd-carte-${id} ${ouverte ? "ouverte" : "repliee"}" id="kd-carte-${id}">
-        <h2 class="kd-carte-tete"><button type="button" aria-expanded="${ouverte}" aria-controls="kd-corps-${id}" onclick="tdbBasculer('${id}')">
-          <span class="kd-carte-point" aria-hidden="true"></span><span class="kd-carte-titre">${titre}</span><span class="kd-carte-n">${n}</span><span class="kd-chevron" aria-hidden="true"></span>
-        </button></h2>
-        ${ouverte ? TRIS[id] || "" : ""}
-        <div class="kd-carte-corps" id="kd-corps-${id}"${ouverte ? "" : " hidden"}>${corps}</div>
-      </section>`;
-  };
-  const enPlage = A.periode === "plage";
-  const bouton = (k, lab) => {
-    const on = A.periode === k || (k === "plage" && window._tdbPlageOuverte);
-    const texte = k === "plage" && enPlage ? "📅 " + crmPlageLibelle(window._actPlage, now) : k === "plage" ? "📅 " + lab : lab;
-    return `<button class="crm-pill ${on ? "on" : ""}" aria-pressed="${A.periode === k}"${k === "plage" ? ` aria-haspopup="dialog" aria-expanded="${!!window._tdbPlageOuverte}"` : ""} data-periode="${k}" onclick="homeSetPeriode('${k}')">${_crmEsc(texte)}</button>`;
-  };
-  let plage = "";
-  if (window._tdbPlageOuverte) {
-    const fin = new Date(A.fin); fin.setDate(fin.getDate() - 1);
-    plage = `<div class="kd-plage-fond" onclick="tdbPlageFermer()"></div>
-      <div class="kd-plage" role="dialog" aria-modal="true" aria-label="Choisir une période" onkeydown="if(event.key==='Escape')tdbPlageFermer();if(event.key==='Enter')tdbPlageAppliquer()">
-        <div class="kd-plage-champs">
-          <label>Du<input type="date" id="kd-plage-debut" value="${_crmIsoJour(A.debut)}" max="${_crmIsoJour(now)}"></label>
-          <span class="kd-plage-fleche" aria-hidden="true">→</span>
-          <label>Au<input type="date" id="kd-plage-fin" value="${_crmIsoJour(fin)}" max="${_crmIsoJour(now)}"></label>
-        </div>
-        <div class="kd-plage-btns"><button type="button" class="btn btn-secondary" onclick="tdbPlageFermer()">Annuler</button><button type="button" class="btn btn-primary" onclick="tdbPlageAppliquer()">Appliquer</button></div>
-      </div>`;
+      sub: _crmEsc(_simpleTitreAccueil(it)), side: quand(_crmJourCourt(it.date))})).join("");
+  } else if (cat === "afaire") {
+    const TRI = [
+      { k: "entreprise", label: "Entreprise", val: it => it.company || "" },
+      { k: "action", label: "Action", val: it => _simpleTitreAccueil(it) },
+      { k: "echeance", label: "Échéance", type: "date", premier: "asc", cote: "side", val: it => it.date },
+    ];
+    const La = L.afaire.filter(trouve);
+    const groupeOrdre = it => !it.date || _crmCleJour(it.date) > _crmCleJour(now) ? 2 : _crmCleJour(it.date) < _crmCleJour(now) ? 0 : 1;
+    visibles = La.length ? _kdTrier("tdb-afaire", La, TRI).sort((a,b) => groupeOrdre(a) - groupeOrdre(b)).slice(0, MAX) : [];
+    let groupeAvant = "";
+    lignes = visibles.map(it => {
+      const jour = it.date ? _crmCleJour(it.date) : "";
+      const aujourd = _crmCleJour(now);
+      const groupe = !jour || jour > aujourd ? "Plus tard" : jour < aujourd ? "En retard" : "Aujourd’hui";
+      const titreGroupe = groupe !== groupeAvant ? `<h3 class="kd-f-sec">${groupe}</h3>` : "";
+      groupeAvant = groupe;
+      const retard = it.date && _crmJoursDepuis(it.date) < 0, titre = _simpleTitreAccueil(it);
+      return titreGroupe + ligne({ ouvrir: choisir(it), cls: on(it),
+        lead: it.src === "task"
+          ? `<button class="kd-check" title="C'est fait" aria-label="Marquer fait : ${_crmEsc(it.company || "")} · ${_crmEsc(titre)}" onclick="event.stopPropagation();crmFait('${_crmEsc(it.id)}')">✓</button>`
+          : `<span class="kd-check vide" aria-hidden="true">${(CRM_CANAL[it.canal] || CRM_CANAL.autre).emoji}</span>`,
+        titre: it.company ? _crmIdentite(it.companyId, it.company) : `<strong>${_crmEsc(titre || "Action")}</strong>`,
+        sub: it.company ? _crmEsc(titre) : "",
+        side: quand(it.date ? _crmJour(it.date) : "Sans date", ` kd-echeance${retard ? " kd-rouge" : ""}`) });
+    }).join("");
+    tri = visibles.length ? _kdTriBarre("tdb-afaire", TRI, true) : "";
+  } else {
+    // Réalisées : lots par jour et par type, dépliables ; chaque action se choisit.
+    const typeDe = lot => CRM_ACT_TYPES[lot.type] || CRM_ACT_TYPES.echange;
+    const detailDe = it => { const d = _crmActDetail(it); return d && d !== "—" ? d : ""; };
+    const TRI = [
+      { k: "type", label: "Type", val: lot => crmActLibelleLot(lot) },
+      { k: "entreprise", label: "Entreprise", val: lot => (lot.items.find(it => it.company) || {}).company || "" },
+      { k: "date", label: "Date", type: "date", cote: "side", val: lot => lot.jour },
+    ];
+    const lotsQ = q ? T.lots.map(l => Object.assign({}, l, { items: l.items.filter(trouve) })).filter(l => l.items.length) : T.lots;
+    const lots = lotsQ.length ? _kdTrier("tdb-realisees", lotsQ, TRI) : [];
+    visibles = [].concat(...lots.map(l => l.items));
+    lignes = lots.map(lot => {
+      const t = typeDe(lot), lead = `<span class="kd-li-type" aria-hidden="true">${t.emoji}</span>`;
+      if (lot.items.length === 1) {
+        const it = lot.items[0], detail = detailDe(it);
+        return ligne({ ouvrir: choisir(it), cls: on(it), lead,
+          titre: it.company ? nomHtml(it) : `<strong>${_crmEsc(detail || t.un)}</strong>`,
+          sub: sub([_crmEsc(t.un), it.company && _crmNorm(detail) !== _crmNorm(t.un) ? _crmEsc(detail) : ""]),
+          side: quand(_crmActJour(lot.jour)) });
+      }
+      const noms = Array.from(new Set(lot.items.map(it => it.company || "Sans entreprise")));
+      const apercu = noms.slice(0, 3).join(", ") + (noms.length > 3 ? " +" + (noms.length - 3) : "");
+      const ouvert = window._actOuverts.has(lot.cle) || lot.items.some(it => it.id === sel);
+      return `<details class="kd-lot" data-lot="${_crmEsc(lot.cle)}" ontoggle="crmActToggle(this)"${ouvert ? " open" : ""}>
+          <summary class="kd-li">
+            <div class="kd-li-lead">${lead}</div>
+            <div class="kd-li-main"><strong class="kd-li-nom">${_crmEsc(crmActLibelleLot(lot))}</strong><div class="kd-li-sub">${_crmEsc(apercu)}</div></div>
+            <div class="kd-li-side">${quand(_crmActJour(lot.jour))}<span class="kd-lot-chevron" aria-hidden="true"></span></div>
+          </summary>
+          <div class="kd-lot-corps">${lot.items.map(it => ligne({ ouvrir: choisir(it), cls: "kd-li-enfant " + on(it),
+            titre: it.company ? nomHtml(it) : `<strong>${_crmEsc(detailDe(it) || t.un)}</strong>`,
+            sub: it.company ? _crmEsc(detailDe(it)) : "" })).join("")}</div>
+        </details>`;
+    }).join("");
+    tri = lots.length ? _kdTriBarre("tdb-realisees", TRI, true) : "";
   }
+  return { lignes, tri, visibles };
+  };
+  let { lignes, tri, visibles } = construire();
+  // Élément choisi : celui cliqué s'il est encore dans la liste, sinon le premier.
+  let choisi = visibles.find(it => it.id === sel) || null;
+  if (!choisi && visibles.length && !_tdbMobile()) {
+    sel = window._tdbSel = visibles[0].id;
+    ({ lignes, tri, visibles } = construire());
+    choisi = visibles[0];
+  }
+
+  // ── Colonne 1 : catégories ──
+  const n = k => L[k].length;
+  const catHtml = k => { const C = TDB_CATS[k];
+    return `<button type="button" class="kd-cat kd-cat-${k}${C.retrait ? " kd-cat-retrait" : ""}${k === cat ? " on" : ""}" aria-pressed="${k === cat}" title="${_crmEsc(C.sous)}" onclick="tdbCategorie('${k}')">
+        <span class="kd-carte-point" aria-hidden="true"></span>
+        <span class="kd-cat-txt"><span class="kd-cat-nom">${C.label}</span></span>
+        <span class="kd-carte-n">${n(k)}</span>
+      </button>`; };
+
+  const minis = "";
 
   // Conserver les défilements internes au rafraîchissement.
   const garde = {};
-  if (root.querySelectorAll) root.querySelectorAll(".kd-carte-corps, .kd-periodes, .kd-tri").forEach(el => { garde[el.id || el.className] = [el.scrollTop, el.scrollLeft]; });
+  if (root.querySelectorAll) root.querySelectorAll(".kd-tdb-liste, .kd-tdb-fiche, .kd-tri").forEach(el => { garde[el.id || el.className] = [el.scrollTop, el.scrollLeft]; });
+  const ficheAvant = window._tdbFicheAffichee;
+  window._tdbFicheAffichee = choisi ? choisi.id : null;
 
   root.innerHTML = `
     <div class="kd-tdb-tete">
-      <div class="kd-periodes" id="kd-periodes" role="group" aria-label="Période">${CRM_PERIODES.map(([k, lab]) => bouton(k, lab)).join("")}</div>
-      ${plage}
+      ${crmPeriodeHtml("tdb", now)}
     </div>
-    <div class="kd-tdb">
-      <div class="kd-tdb-col">
-        ${carte("reponses", "Réponses reçues", A.reponses.length, reponses)}
-        ${carte("encours", "Candidatures envoyées", envoyees.length, cours)}
-        ${carte("sansreponse", "Ghosté", SR.liste.length, sansReponse)}
-      </div>
-      <div class="kd-tdb-col">
-        ${carte("afaire", "Actions à faire", todo.length, aFaire)}
-        ${carte("realisees", "Actions réalisées", A.compteurs.actions, realisees)}
-      </div>
+    <div class="kd-tdb kd-tdb3${choisi && _tdbMobile() ? " kd-fiche-ouverte" : ""}">
+      <nav class="kd-tdb-cats" aria-label="Catégories">
+        <div class="kd-cat-groupe">✅ Actions</div>
+        ${["afaire", "prochains", "realisees"].map(catHtml).join("")}
+        <div class="kd-cat-sep" role="separator"></div>
+        <div class="kd-cat-groupe">📨 Candidatures</div>
+        ${["envoyees", "attente", "reponse", "entretien", "closes"].map(catHtml).join("")}
+      </nav>
+      <section class="kd-tdb-col2 kd-cat-${cat}" aria-label="${_crmEsc(K.titre)}">
+        <h2 class="kd-tdb-col2-tete"><span class="kd-carte-point" aria-hidden="true"></span>${K.titre}<span class="kd-carte-n">${n(cat)}</span></h2>
+        <input id="kd-tdb-q" class="crm-search kd-col2-q" type="search" autocomplete="off" aria-label="Rechercher dans ${_crmEsc(K.titre)}"
+               placeholder="🔎 Rechercher…" value="${_crmEsc(window._tdbQuery || "")}" oninput="tdbRecherche(this.value)">
+        ${tri}
+        <div class="kd-tdb-liste" id="kd-tdb-liste">${lignes || aucune}${L[cat].filter(trouve).length > MAX && cat !== "realisees" ? `<button class="btn btn-secondary" onclick="crmTdbAfficherPlus()">Afficher plus (${L[cat].filter(trouve).length - MAX})</button>` : ""}</div>
+      </section>
+      <section class="kd-tdb-fiche" id="kd-tdb-fiche" aria-label="Détail">${_tdbFiche(choisi)}</section>
     </div>`;
 
+  if (window._tdbCarte && choisi && !window._tdbEvt) _tdbRemplirCarte();
   const tete = document.querySelector ? document.querySelector("#main-content .crm-head-actions") : null;
   if (tete) tete.innerHTML = minis; else root.insertAdjacentHTML && root.insertAdjacentHTML("afterbegin", minis);
   if (root.querySelectorAll) {
-    root.querySelectorAll(".kd-carte-corps, .kd-periodes, .kd-tri").forEach(el => { const g = garde[el.id || el.className]; if (g) { el.scrollTop = g[0]; el.scrollLeft = g[1]; } });
-    const per = root.querySelector(".kd-periodes"), act = per && per.querySelector(".crm-pill.on");
-    if (per && act && !garde["kd-periodes"]) per.scrollLeft = Math.max(0, act.offsetLeft - per.clientWidth / 2 + act.clientWidth / 2);
-    const champ = window._tdbPlageOuverte && document.getElementById("kd-plage-debut");
-    if (champ) champ.focus();
+    root.querySelectorAll(".kd-tdb-liste, .kd-tdb-fiche, .kd-tri").forEach(el => {
+      if (el.id === "kd-tdb-fiche" && ficheAvant !== window._tdbFicheAffichee) return;   // nouvelle fiche : en haut
+      if (el.id === "kd-tdb-fiche" && window._tdbEvt) return;
+      const g = garde[el.id || el.className]; if (g) { el.scrollTop = g[0]; el.scrollLeft = g[1]; } });
   }
+}
+
+// 1.49 : recherche de la colonne 2 (le champ garde le focus après le rendu).
+function tdbRecherche(v) {
+  window._tdbQuery = v || ""; window._tdbSel = null; window._tdbEvt = null;
+  (window._simpleEcran === "entreprises" ? _simpleRenderEntreprises : _simpleRenderAujourdhui)();
+  const c = document.getElementById(window._simpleEcran === "entreprises" ? "kd-ent-q" : "kd-tdb-q");
+  if (c && c.focus) { c.focus(); try { c.setSelectionRange(c.value.length, c.value.length); } catch (_) {} }
+  _crmNavSync();
 }
 
 // Ancien sélecteur d'onglet (1.31-1.33) : conservé pour les liens existants.
@@ -2970,9 +3367,12 @@ function homeSetOnglet() { _simpleRenderAujourdhui(); }
 // ── Activité datée du tableau de bord (1.33, périodes 1.34) ──
 // Réponses d'employeurs et actions réalisées regroupées par jour et par type.
 // Logique pure (crmActiviteRecente) séparée du rendu pour être testée.
-const CRM_PERIODES = [["aujourdhui", "Aujourd'hui"], ["hier", "Hier"], ["avanthier", "Avant-hier"],
+// 1.50 : liste du sélecteur de période (un bouton, une liste) ; « avanthier » reste lisible (anciens liens).
+const CRM_PERIODES = [["aujourdhui", "Aujourd'hui"], ["hier", "Hier"], ["7j", "7 derniers jours"], ["30j", "30 derniers jours"],
   ["semaine", "Cette semaine"], ["semainederniere", "Semaine dernière"], ["mois", "Ce mois-ci"],
-  ["moisdernier", "Mois dernier"], ["annee", "Cette année"], ["plage", "Choisir date"]];
+  ["moisdernier", "Mois dernier"], ["annee", "Cette année"], ["tout", "Tout"], ["plage", "Personnalisée"]];
+const CRM_PERIODES_GROUPE2 = "semaine";   // séparateur avant « Cette semaine »
+const CRM_PERIODES_ANCIENNES = { avanthier: "Avant-hier" };
 window._actPeriode = "semaine";      // défaut : lundi de la semaine en cours → aujourd'hui inclus
 window._actPlage = null;             // période choisie : { debut: "AAAA-MM-JJ", fin: "AAAA-MM-JJ" } (bornes incluses)
 window._actOuverts = new Set();      // lots dépliés, conservés au rafraîchissement
@@ -3019,10 +3419,13 @@ function _crmActBornes(periode, now, plage = null) {
     case "aujourdhui":      return { debut: auj, fin: jour(1) };
     case "hier":            return { debut: jour(-1), fin: auj };
     case "avanthier":       return { debut: jour(-2), fin: jour(-1) };
+    case "7j":              return { debut: jour(-6), fin: jour(1) };
+    case "30j":             return { debut: jour(-29), fin: jour(1) };
     case "semainederniere": { const d = new Date(lundi); d.setDate(d.getDate() - 7); return { debut: d, fin: lundi }; }
     case "mois":            return { debut: new Date(y, m, 1), fin: jour(1) };
     case "moisdernier":     return { debut: new Date(y, m - 1, 1), fin: new Date(y, m, 1) };
     case "annee":           return { debut: new Date(y, 0, 1), fin: jour(1) };
+    case "tout":            return { debut: new Date(2000, 0, 1), fin: jour(1) };   // 1.49 : depuis le début
     case "plage": {
       const p = _crmActPlage(plage);
       if (p) { const f = new Date(p.fin); f.setDate(f.getDate() + 1); return { debut: p.debut, fin: f }; }
@@ -3033,7 +3436,166 @@ function _crmActBornes(periode, now, plage = null) {
 
 function _crmActPeriode(p, plage = null) {
   if (p === "plage") return _crmActPlage(plage) ? "plage" : "semaine";
-  return CRM_PERIODES.some(([k]) => k === p) ? p : "semaine";
+  return CRM_PERIODES.some(([k]) => k === p) || CRM_PERIODES_ANCIENNES[p] ? p : "semaine";
+}
+
+// ── 1.50 : sélecteur de période ───────────────────────────────
+function _crmJourPlus(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
+// Plage « bornes incluses » à partir de bornes [debut, fin[.
+function _crmPlageDe(debut, fin) { return { debut: _crmIsoJour(debut), fin: _crmIsoJour(_crmJourPlus(fin, -1)) }; }
+// Si une plage correspond exactement à une période nommée, on reprend son nom (« Semaine dernière »…).
+function _crmPeriodeNommee(plage, now) {
+  const p = _crmActPlage(plage);
+  if (!p) return { periode: "semaine", plage: null };
+  const f = _crmJourPlus(p.fin, 1);
+  const k = CRM_PERIODES.map(([x]) => x).filter(x => x !== "plage" && x !== "tout")
+    .find(x => { const B = _crmActBornes(x, now); return B.debut.getTime() === p.debut.getTime() && B.fin.getTime() === f.getTime(); });
+  return k ? { periode: k, plage: null } : { periode: "plage", plage: { debut: _crmIsoJour(p.debut), fin: _crmIsoJour(p.fin) } };
+}
+function _crmEstMoisEntier(debut, fin) { return debut.getDate() === 1 && fin.getDate() === 1 && (fin.getFullYear() * 12 + fin.getMonth()) - (debut.getFullYear() * 12 + debut.getMonth()) === 1; }
+function _crmEstAnEntier(debut, fin) { return debut.getMonth() === 0 && debut.getDate() === 1 && fin.getMonth() === 0 && fin.getDate() === 1 && fin.getFullYear() - debut.getFullYear() === 1; }
+
+// Flèches ‹ › : période précédente / suivante de même nature ; null si impossible (Tout, ou dans le futur).
+function crmPeriodeDecaler(periode, plage, now, sens) {
+  periode = _crmActPeriode(periode, plage);
+  if (periode === "tout") return null;
+  const { debut, fin } = _crmActBornes(periode, now, plage);
+  const demain = _crmJourPlus(new Date(new Date(now).setHours(0, 0, 0, 0)), 1);
+  let d, f;
+  if (periode === "mois" || periode === "moisdernier" || _crmEstMoisEntier(debut, fin)) {
+    d = new Date(debut.getFullYear(), debut.getMonth() + sens, 1); f = new Date(d.getFullYear(), d.getMonth() + 1, 1);
+  } else if (periode === "annee" || _crmEstAnEntier(debut, fin)) {
+    d = new Date(debut.getFullYear() + sens, 0, 1); f = new Date(d.getFullYear() + 1, 0, 1);
+  } else if (periode === "semaine" || periode === "semainederniere") {
+    d = _crmJourPlus(debut, 7 * sens); f = _crmJourPlus(d, 7);
+  } else {
+    const n = Math.round((fin - debut) / 86400000);
+    d = _crmJourPlus(debut, n * sens); f = _crmJourPlus(fin, n * sens);
+  }
+  if (d >= demain) return null;
+  if (f > demain) f = demain;
+  return _crmPeriodeNommee(_crmPlageDe(d, f), now);
+}
+
+// Période de comparaison du Bilan : même durée, juste avant (Cette année → même dates l'an dernier).
+function crmPeriodePrecedente(periode, plage, now) {
+  periode = _crmActPeriode(periode, plage);
+  if (periode === "tout") return null;
+  const { debut, fin } = _crmActBornes(periode, now, plage);
+  const moisNom = d => d.toLocaleDateString("fr-FR", { month: "long" });
+  let d, f, libelle = "la période précédente";
+  if (periode === "annee") {
+    d = new Date(debut.getFullYear() - 1, 0, 1); f = new Date(fin); f.setFullYear(f.getFullYear() - 1);
+    libelle = (debut.getFullYear() - 1) + " à date";
+  } else if (periode === "mois") {
+    d = new Date(debut.getFullYear(), debut.getMonth() - 1, 1);
+    f = new Date(d.getFullYear(), d.getMonth(), Math.min(fin.getDate(), new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() + 1));
+    if (fin.getDate() === 1) f = new Date(debut);
+    libelle = moisNom(d) + " à date";
+  } else if (periode === "semaine") {
+    d = _crmJourPlus(debut, -7); f = _crmJourPlus(fin, -7); libelle = "la semaine dernière à date";
+  } else if (periode === "moisdernier" || _crmEstMoisEntier(debut, fin)) {
+    d = new Date(debut.getFullYear(), debut.getMonth() - 1, 1); f = new Date(debut); libelle = moisNom(d);
+  } else if (_crmEstAnEntier(debut, fin)) {
+    d = new Date(debut.getFullYear() - 1, 0, 1); f = new Date(debut); libelle = String(d.getFullYear());
+  } else {
+    const n = Math.round((fin - debut) / 86400000);
+    d = _crmJourPlus(debut, -n); f = new Date(debut);
+    if (periode === "aujourdhui") libelle = "hier";
+    else if (periode === "hier") libelle = "avant-hier";
+    else if (periode === "semainederniere") libelle = "la semaine d'avant";
+  }
+  if (!(f > d)) return null;
+  return { plage: _crmPlageDe(d, f), libelle };
+}
+
+function crmPeriodeNom(periode, plage) {
+  const e = CRM_PERIODES.find(([k]) => k === periode);
+  if (periode === "plage") {
+    const p = _crmActPlage(plage);
+    if (!p) return "Période choisie";
+    const f = _crmJourPlus(p.fin, 1);
+    if (_crmEstAnEntier(p.debut, f)) return "Année " + p.debut.getFullYear();
+    if (_crmEstMoisEntier(p.debut, f)) { const t = p.debut.toLocaleDateString("fr-FR", { month: "long", year: "numeric" }); return t.charAt(0).toUpperCase() + t.slice(1); }
+    if (p.debut.getTime() === p.fin.getTime()) { const t = p.debut.toLocaleDateString("fr-FR", { weekday: "long" }); return t.charAt(0).toUpperCase() + t.slice(1); }
+    return "Période choisie";
+  }
+  return e ? e[1] : (CRM_PERIODES_ANCIENNES[periode] || "Cette semaine");
+}
+function crmPeriodeDates(periode, plage, now) {
+  if (periode === "tout") return "tout l'historique";
+  const { debut, fin } = _crmActBornes(periode, now, plage);
+  return crmPlageLibelle(_crmPlageDe(debut, fin), now);
+}
+
+// Chaque page garde sa période indépendamment.
+window._bilanPeriode = "semaine";
+window._bilanPlage = null;
+window._entPeriode = "tout";
+window._entPlage = null;
+window._perMenu = "";
+function _perEtat(cible) {
+  if (cible === "ent") return { periode: window._entPeriode, plage: window._entPlage };
+  if (cible === "bilan") return { periode: window._bilanPeriode, plage: window._bilanPlage };
+  return { periode: window._actPeriode, plage: window._actPlage };
+}
+function _perPoser(cible, periode, plage) {
+  if (cible === "ent") { window._entPeriode = periode; window._entPlage = plage; }
+  else if (cible === "bilan") { window._bilanPeriode = periode; window._bilanPlage = plage; }
+  else { window._actPeriode = periode; window._actPlage = plage; }
+  window._perMenu = "";
+  _simpleRedessiner();
+  if (typeof _crmNavSync === "function") _crmNavSync();
+}
+function perOuvrir(cible) { window._perMenu = window._perMenu === cible ? "" : cible; _simpleRedessiner(); }
+function perFermer() { if (!window._perMenu) return; window._perMenu = ""; _simpleRedessiner(); }
+function perChoisir(cible, k) { if (k === "plage") return; _perPoser(cible, _crmActPeriode(k), null); }
+function perPas(cible, sens) {
+  const E = _perEtat(cible), r = crmPeriodeDecaler(E.periode, E.plage, new Date(), sens);
+  if (r) _perPoser(cible, r.periode, r.plage);
+}
+function perPlage(cible) {
+  const deb = document.getElementById("kd-plage-debut"), fin = document.getElementById("kd-plage-fin");
+  const p = _crmActPlage({ debut: deb && deb.value, fin: fin && fin.value });
+  if (!p) { const vide = deb && !deb.value ? deb : fin; if (vide) { vide.setAttribute("aria-invalid", "true"); vide.focus(); } return; }
+  const r = _crmPeriodeNommee({ debut: _crmIsoJour(p.debut), fin: _crmIsoJour(p.fin) }, new Date());
+  _perPoser(cible, r.periode, r.plage);
+}
+
+// Bouton « 📅 Cette année · 1 janv. – 10 déc. ▾ » + flèches ‹ › + liste (cible : "tdb" ou "ent").
+function crmPeriodeHtml(cible, now = new Date()) {
+  const E = _perEtat(cible), periode = _crmActPeriode(E.periode, E.plage), plage = E.plage;
+  const avant = crmPeriodeDecaler(periode, plage, now, -1), apres = crmPeriodeDecaler(periode, plage, now, 1);
+  const ouvert = window._perMenu === cible;
+  const esc = _crmEsc;
+  let menu = "";
+  if (ouvert) {
+    const { debut, fin } = _crmActBornes(periode, now, plage);
+    const items = CRM_PERIODES.filter(([k]) => k !== "plage").map(([k, lab]) => `${k === CRM_PERIODES_GROUPE2 ? `<hr class="kd-per-sep">` : ""}
+      <button type="button" class="kd-per-it${k === periode ? " on" : ""}" role="menuitemradio" aria-checked="${k === periode}" data-periode="${k}" onclick="perChoisir('${cible}','${k}')">
+        <span class="kd-per-ck" aria-hidden="true">${k === periode ? "✓" : ""}</span><span>${esc(lab)}</span><span class="kd-per-dt">${esc(crmPeriodeDates(k, null, now))}</span></button>`).join("");
+    menu = `<div class="kd-per-fond" onclick="perFermer()"></div>
+      <div class="kd-per-menu" role="menu" aria-label="Période" onkeydown="if(event.key==='Escape')perFermer()">
+        ${items}
+        <hr class="kd-per-sep">
+        <div class="kd-per-perso" onkeydown="if(event.key==='Enter')perPlage('${cible}')">
+          <span class="kd-per-perso-t${periode === "plage" ? " on" : ""}">${periode === "plage" ? "✓ " : ""}Personnalisée</span>
+          <div class="kd-per-perso-l">
+            <input type="date" id="kd-plage-debut" aria-label="Du" value="${_crmIsoJour(debut.getFullYear() < 2001 ? _crmJourPlus(fin, -30) : debut)}" max="${_crmIsoJour(now)}">
+            <span aria-hidden="true">→</span>
+            <input type="date" id="kd-plage-fin" aria-label="Au" value="${_crmIsoJour(_crmJourPlus(fin, -1))}" max="${_crmIsoJour(now)}">
+            <button type="button" class="kd-per-ok" onclick="perPlage('${cible}')">OK</button>
+          </div>
+        </div>
+      </div>`;
+  }
+  return `<div class="kd-per" id="kd-per">
+      <button type="button" class="kd-per-fl" onclick="perPas('${cible}',-1)"${avant ? "" : " disabled"} title="Période précédente" aria-label="Période précédente">‹</button>
+      <button type="button" class="kd-per-btn" aria-haspopup="menu" aria-expanded="${ouvert}" onclick="perOuvrir('${cible}')">
+        <span aria-hidden="true">📅</span><b>${esc(crmPeriodeNom(periode, plage))}</b><span class="kd-per-dates">${esc(crmPeriodeDates(periode, plage, now))}</span><i aria-hidden="true">▾</i></button>
+      <button type="button" class="kd-per-fl" onclick="perPas('${cible}',1)"${apres ? "" : " disabled"} title="Période suivante" aria-label="Période suivante">›</button>
+      ${menu}
+    </div>`;
 }
 
 // Libellé court d'une plage : « 1 – 5 déc. », « 28 nov. – 3 déc. », année si besoin.
@@ -3201,12 +3763,8 @@ function crmVoirActivite(itemId) {
   window._crmTab = "done"; navigate("suivi");
 }
 
-function homeSetPeriode(p) {
-  if (p === "plage") { tdbPlageOuvrir(); return; }
-  window._actPeriode = _crmActPeriode(p);
-  window._tdbPlageOuverte = false;
-  _simpleRedessiner();
-}
+// Compatibilité (anciens appels) : choisir une période du tableau de bord.
+function homeSetPeriode(p) { perChoisir(window._simpleEcran === "bilan" ? "bilan" : "tdb", p); }
 
 function crmActToggle(el) {
   const cle = el && el.getAttribute("data-lot");
@@ -3220,7 +3778,7 @@ async function _simpleActRafraichir(ageMin = CRM_ACT_AGE_MIN) {
   const S = window._crm;
   if (!S || !window._crmUser || !["aujourdhui", "bilan"].includes(window._simpleEcran) || window._actChargement) return;
   if (!document.getElementById("simple-root") || document.hidden) return;
-  if (document.querySelector("#modal-overlay.show, #crm-panel.open, .kd-plage")) return;
+  if (document.querySelector("#modal-overlay.show, #crm-panel.open, .kd-per-menu")) return;
   if (S.loadedAt && Date.now() - S.loadedAt.getTime() < ageMin) return;
   window._actChargement = true;
   try {
@@ -3235,8 +3793,7 @@ function _simpleActSurveiller() {
   window._actSurveille = true;
   document.addEventListener("visibilitychange", () => { if (!document.hidden) _simpleActRafraichir(); });
   setInterval(() => _simpleActRafraichir(CRM_ACT_PERIODE_MS - 5000), CRM_ACT_PERIODE_MS);
-  _tdbLireReplie();
-  // Passage bureau ↔ mobile : chaque format garde ses catégories repliées.
+  // Passage bureau ↔ mobile : la fiche passe en plein écran ou revient en colonne.
   try {
     const mq = window.matchMedia(TDB_MOBILE);
     const relancer = () => { if (window._simpleEcran === "aujourdhui") _simpleRedessiner(); };
@@ -3244,35 +3801,8 @@ function _simpleActSurveiller() {
   } catch (_) {}
 }
 
-// ── 📨 Candidatures ───────────────────────────────────────────
-async function renderCandidatures(userId) {
-  if (await _simpleOuvrir(userId, "candidatures", "📨 Candidatures", "", "")) {
-    _simpleRenderCandidatures();
-  }
-}
-
-function candSetFiltre(f) { window._candFiltre = f; window._candLimite = 200; _simpleRenderCandidatures(); _crmNavSync(); }
-function candSetQuery(v) {
-  window._candQuery = v || ""; window._candLimite = 200;
-  _simpleRenderCandidatures(); _crmNavSync();
-  const q = document.getElementById("kd-cand-q");
-  if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
-}
-function candPlus() { window._candLimite += 200; _simpleRenderCandidatures(); }
-
-window._candIssue = "";   // filtre posé depuis le Bilan (issue de la réponse), vide = aucun
-
-function candSetIssue(k) { window._candIssue = k || ""; window._candLimite = 200; _simpleRenderCandidatures(); _crmNavSync(); }
-
 // L'adresse suit les filtres (retour navigateur, rechargement) ; sans effet hors navigateur.
 function _crmNavSync() { if (typeof navSynchroniser === "function") navSynchroniser(); }
-
-// Issue de la réponse en clair, avec sa couleur (grille 1.36).
-function _crmIssueHtml(it) {
-  const I = _crmIssues();
-  const m = it && it.issue && I[it.issue];
-  return m ? `<span class="kd-issue" style="--kd-issue:${m.couleur}">${_crmEsc(m.label)}</span>` : "";
-}
 
 // ── Tri des listes (1.38) ─────────────────────────────────────
 // Une barre d'en-têtes au-dessus de chaque liste : un clic trie par cette colonne
@@ -3345,84 +3875,18 @@ function _kdPosteTri(p) { return p && p !== "—" ? p : ""; }
 
 // Même présentation que le tableau de bord : recherche et filtres en pastilles,
 // une carte aérée avec une barre de tri, défilement dans la carte.
-function _simpleRenderCandidatures() {
-  const root = document.getElementById("simple-root");
-  const S = window._crm;
-  if (!root || !S) return;
-  const toutes = _simpleCandidatures().sort((a, b) => (b.date ? b.date.getTime() : 0) - (a.date ? a.date.getTime() : 0));
-  const ST = _simpleStatuts(), I = _crmIssues();
-  const compte = {};
-  toutes.forEach(c => { compte[c.candStatut] = (compte[c.candStatut] || 0) + 1; });
-  const q = _crmNorm(window._candQuery);
-  const liste = toutes.filter(c => (window._candFiltre === "all" || c.candStatut === window._candFiltre)
-    && (!window._candIssue || c.issue === window._candIssue)
-    && (!q || _crmNorm([c.company, c.titre, _simpleVille(c), c.raw && c.raw.platform].join(" ")).includes(q)));
-  const COLS = [
-    { k: "entreprise", label: "Entreprise", val: c => c.company || "" },
-    { k: "poste", label: "Poste", val: c => _kdPosteTri(_simplePoste(c, c.company)) },
-    { k: "commune", label: "Commune", val: c => _simpleVille(c) },
-    { k: "reponse", label: "Réponse", val: _kdLibelleIssue },
-    { k: "date", label: "Date", type: "date", cote: "side", val: c => c.date },
-    { k: "statut", label: "Statut", cote: "side", val: c => _kdLibelleStatut(c.candStatut) },
-  ];
-  const triee = _kdTrier("candidatures", liste, COLS);
-
-  const ligne = c => {
-    const d = _simpleDossierDe(c);
-    const ouvrir = d.key ? `crmOuvrirCandidature('${_crmEsc(c.id)}')` : `crmEchangeForm(null,'${_crmEsc(c.id)}')`;
-    const poste = _simplePoste(c, c.company);
-    return _tdbLi({
-      ouvrir,
-      titre: _crmIdentite(c.companyId, c.company || "Sans entreprise"),
-      sub: _tdbSub([poste !== "—" ? _crmEsc(poste) : "", _crmEsc(_simpleVille(c)), _crmIssueHtml(c)]),
-      side: `<span class="kd-li-date">${c.date ? _crmJour(c.date) : "—"}</span>` + (_simplePill(c.candStatut) || ""),
-    });
-  };
-  const pill = (on, clic, texte) => `<button class="crm-pill ${on ? "on" : ""}" aria-pressed="${on}" onclick="${clic}">${texte}</button>`;
-  const issue = window._candIssue && I[window._candIssue];
-  const garde = _tdbGarderDefilement(root);
-  root.innerHTML = `
-    <div class="kd-tdb-tete kd-liste-tete">
-      <input id="kd-cand-q" class="crm-search kd-liste-q" type="search" autocomplete="off"
-             aria-label="Rechercher une candidature" placeholder="🔎 Entreprise, commune, poste…" value="${_crmEsc(window._candQuery)}"
-             oninput="candSetQuery(this.value)">
-      <div class="kd-periodes" role="group" aria-label="Statut">
-        ${pill(window._candFiltre === "all", "candSetFiltre('all')", `Toutes (${toutes.length})`)}
-        ${Object.keys(ST).map(k => pill(window._candFiltre === k, `candSetFiltre('${k}')`, `${ST[k].emoji} ${ST[k].label} (${compte[k] || 0})`)).join("")}
-        ${issue ? `<button class="crm-pill on kd-pill-issue" style="--kd-issue:${issue.couleur}" aria-label="Retirer le filtre ${_crmEsc(issue.label)}" onclick="candSetIssue('')">${_crmEsc(issue.label)} ✕</button>` : ""}
-      </div>
-    </div>
-    <div class="kd-tdb kd-tdb-une">
-      <section class="kd-carte kd-carte-liste ouverte" aria-label="Candidatures">
-        ${liste.length ? _kdTriBarre("candidatures", COLS) : ""}
-        <div class="kd-carte-corps" id="kd-corps-cand">
-          ${liste.length ? triee.slice(0, window._candLimite).map(ligne).join("")
-            + (liste.length > window._candLimite ? `<button class="kd-plus kd-plus-table" onclick="candPlus()">+ ${liste.length - window._candLimite}</button>` : "")
-          : _crmListeVide(toutes.length, window._candQuery || window._candIssue || window._candFiltre !== "all",
-              "candidature", "candidatures", "window._candQuery='';window._candIssue='';candSetFiltre('all')")}
-        </div>
-      </section>
-    </div>`;
-  _tdbRendreDefilement(root, garde);
-}
 
 // État vide d'une liste : rien d'enregistré, ou rien qui corresponde aux filtres (avec de quoi les retirer).
-function _crmListeVide(total, filtre, un, plusieurs, effacer) {
-  if (!total) return `<p class="kd-act-aucune">Aucune ${un} enregistrée pour l'instant.</p>`;
-  if (!filtre) return `<p class="kd-act-aucune">Aucune ${un}</p>`;
-  return `<div class="kd-act-aucune kd-vide-filtre"><p>Aucune ${un} ne correspond à ces filtres.</p>
-    <button type="button" class="btn btn-ghost btn-sm" onclick="${effacer}">Afficher toutes les ${plusieurs}</button></div>`;
-}
 
 // Conserver les défilements internes quand la page se redessine.
 function _tdbGarderDefilement(root) {
   const garde = {};
-  if (root.querySelectorAll) root.querySelectorAll(".kd-carte-corps, .kd-periodes, .kd-bl, .kd-tri").forEach(el => { garde[el.id || el.className] = [el.scrollTop, el.scrollLeft]; });
+  if (root.querySelectorAll) root.querySelectorAll(".kd-carte-corps, .kd-bl, .kd-tri").forEach(el => { garde[el.id || el.className] = [el.scrollTop, el.scrollLeft]; });
   return garde;
 }
 function _tdbRendreDefilement(root, garde) {
   if (!root.querySelectorAll) return;
-  root.querySelectorAll(".kd-carte-corps, .kd-periodes, .kd-bl, .kd-tri").forEach(el => { const g = garde[el.id || el.className]; if (g) { el.scrollTop = g[0]; el.scrollLeft = g[1]; } });
+  root.querySelectorAll(".kd-carte-corps, .kd-bl, .kd-tri").forEach(el => { const g = garde[el.id || el.className]; if (g) { el.scrollTop = g[0]; el.scrollLeft = g[1]; } });
 }
 
 // ── 🏢 Entreprises ────────────────────────────────────────────
@@ -3432,101 +3896,131 @@ async function renderEntreprises(userId) {
   }
 }
 
-function entSetQuery(v) {
-  window._entQuery = v || "";
-  _simpleRenderEntreprises(); _crmNavSync();
-  const q = document.getElementById("kd-ent-q");
-  if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+// ── 1.49 : page Entreprises en 3 colonnes (catégories calculées · liste · fiche entreprise) ──
+const CRM_ENT_CATS = {
+  cours:     { label: "En cours",    sous: "Action prévue ou démarche depuis moins de 30 jours", chip: "En cours" },
+  demarcher: { label: "À démarcher", sous: "Jamais contactées",                                  chip: "À démarcher" },
+  archive:   { label: "Archivées",   sous: "Plus rien en cours",                                 chip: "Archivée" },
+};
+const CRM_ENT_JOURS = 30;
+// Catégorie d'une entreprise, déduite de son historique (logique pure, testée) — rien à tenir à jour.
+function crmEntCategorie(d, now = new Date()) {
+  const items = (d.items || []).filter(i => !i._jumelle);
+  if (d.status !== "closed" && items.some(i => i.bucket === "todo")) return "cours";
+  const faits = items.filter(i => i.bucket !== "todo" && i.date);
+  if (!faits.length) return d.status === "closed" ? "archive" : "demarcher";
+  const dernier = Math.max(...faits.map(i => i.date.getTime()));
+  return d.status !== "closed" && now.getTime() - dernier < CRM_ENT_JOURS * 86400000 ? "cours" : "archive";
 }
-function entSetFiltre(f) { window._entFiltre = f; _simpleRenderEntreprises(); _crmNavSync(); }
+window._entCat = "cours";
+window._entSel = null;   // "d:<clé>"
+function entCategorie(k) { if (!CRM_ENT_CATS[k]) return; window._entCat = k; window._entSel = null; window._tdbEvt = null; window._tdbQuery = ""; _simpleRenderEntreprises(); _crmNavSync(); }
+function entChoisir(key) {
+  const id = "d:" + key;
+  if (window._entSel !== id) { window._tdbEvt = null; window._tdbTout = false; window._tdbCarte = false; }
+  window._entSel = id; window._tdbMenu = false; _simpleRenderEntreprises();
+  _crmNavSync();
+}
+// Depuis une candidature : sa fiche entreprise, dans la page Entreprises.
+function entOuvrir(key) {
+  const d = window._crm && window._crm.dossierByKey.get(key);
+  if (!d) return;
+  window._tdbEvt = null; window._tdbQuery = "";
+  navigate("entreprises?cat=" + crmEntCategorie(d) + "&sel=" + encodeURIComponent(key));
+}
+// Depuis une fiche entreprise : la fiche de l'offre, au tableau de bord (période « Tout »).
+function tdbOuvrirCandidature(id) {
+  window._tdbEvt = null; window._tdbQuery = "";
+  window._tdbPeriodeAvantOffre = { periode: window._actPeriode, plage: window._actPlage };
+  navigate("aujourdhui?cat=envoyees&periode=tout&temporaire=1&sel=" + encodeURIComponent(id));
+}
 
 function _simpleRenderEntreprises() {
   const root = document.getElementById("simple-root");
   const S = window._crm;
   if (!root || !S) return;
+  const now = new Date();
+  if (!CRM_ENT_CATS[window._entCat]) window._entCat = "cours";
+  const cat = window._entCat;
   const reels = S.dossiers.filter(_crmDossierReel);
-  const nbVivants = reels.filter(d => d.vivant).length;
-  // Rien en cours : on montre toutes les entreprises plutôt qu'une page vide.
-  if (!nbVivants && window._entFiltre === "vivant") window._entFiltre = "all";
-  const q = _crmNorm(window._entQuery);
-  const liste = reels.filter(d => (q || window._entFiltre === "all" || d.vivant) && (!q || d.recherche.includes(q)))
-    .sort((a, b) => (b.vivant - a.vivant)
-      || ((b.dernier && b.dernier.date ? b.dernier.date.getTime() : 0) - (a.dernier && a.dernier.date ? a.dernier.date.getTime() : 0)));
+  const parCat = { cours: [], demarcher: [], archive: [] };
+  // 1.50 : période (défaut Tout) = entreprises où il s'est passé quelque chose ; « À démarcher » n'est pas filtré.
+  const P = _crmActPeriode(window._entPeriode, window._entPlage), BP = _crmActBornes(P, now, window._entPlage);
+  const actif = d => P === "tout" || d.items.some(i => !i._jumelle && i.date && i.date >= BP.debut && i.date < BP.fin);
+  reels.forEach(d => { const c = crmEntCategorie(d, now); if (c === "demarcher" || actif(d)) parCat[c].push(d); });
+  const q = _crmNorm(window._tdbQuery || "");
+  // La recherche couvre toutes les entreprises, quelle que soit la catégorie.
+  const base = q ? reels.filter(d => d.recherche.includes(q)) : parCat[cat];
+  const dateDe = d => { const f = d.items.filter(i => i.date && !i._jumelle); return f.length ? new Date(Math.max(...f.map(i => i.date.getTime()))) : null; };
+  const nbCand = d => d.items.filter(i => i.src === "appt" && i.canal === "candidature" && !i._jumelle).length;
   const COLS = [
     { k: "entreprise", label: "Entreprise", val: d => d.nom },
     { k: "commune", label: "Commune", val: d => d.city || "" },
-    { k: "poste", label: "Poste", val: d => d.candidature ? _kdPosteTri(_simplePoste(d.candidature, d.nom)) : "" },
-    { k: "prochaine", label: "Prochaine action", type: "date", premier: "asc", val: d => d.prochaine && d.prochaine.date },
-    { k: "dernier", label: "Dernier échange", type: "date", cote: "side", val: d => d.dernier && d.dernier.date },
-    { k: "statut", label: "Statut", cote: "side", val: d => d.candidature ? _kdLibelleStatut(d.candStatut) : "" },
+    { k: "dernier", label: "Dernière démarche", type: "date", cote: "side", val: d => dateDe(d) },
   ];
-  const triee = _kdTrier("entreprises", liste, COLS);
-  const ligne = d => {
-    const dern = d.dernier && d.dernier.date ? d.dernier : null;
-    const canal = dern ? (CRM_CANAL[dern.canal] || CRM_CANAL.autre) : null;
-    const proch = d.prochaine;
-    const retard = proch && proch.date && _crmJoursDepuis(proch.date) < 0;
-    const poste = d.candidature ? _simplePoste(d.candidature, d.nom) : "";
-    return _tdbLi({
-      ouvrir: `crmOpenDossier('${_crmEsc(d.key)}')`,
+  const ordre = base.slice().sort((a, b) => (dateDe(b) || 0) - (dateDe(a) || 0));
+  const liste = base.length ? _kdTrier("entreprises", ordre, COLS).slice(0, 400) : [];
+  let sel = window._entSel && liste.some(d => "d:" + d.key === window._entSel) ? window._entSel : null;
+  if (!sel && liste.length && !_tdbMobile()) sel = window._entSel = "d:" + liste[0].key;
+  const lignes = liste.map(d => { const n = nbCand(d), der = dateDe(d);
+    return _tdbLi({ ouvrir: `entChoisir('${_crmEsc(d.key)}')`, cls: "d:" + d.key === sel ? "kd-li-on" : "",
       titre: _crmIdentite(d.companyId, d.nom),
-      sub: _tdbSub([_crmEsc(d.city), poste && poste !== "—" ? _crmEsc(poste) : "",
-        proch ? `<span class="kd-li-suite">→ ${_crmEsc(_simpleTitreAccueil(proch))}${proch.date ? ` <span class="${retard ? "kd-rouge" : ""}">${_crmJourCourt(proch.date)}</span>` : ""}</span>` : ""]),
-      side: (dern ? `<span class="kd-li-date"><span title="${_crmEsc(canal.label)}" aria-label="${_crmEsc(canal.label)}">${canal.emoji}</span> ${_crmJourCourt(dern.date)}</span>` : "")
-        + ((d.candidature && _simplePill(d.candStatut)) || ""),
-    });
-  };
-  const pill = (on, clic, texte) => `<button class="crm-pill ${on ? "on" : ""}" aria-pressed="${on}" onclick="${clic}">${texte}</button>`;
+      sub: _tdbSub([_crmEsc(d.city), n ? _crmPl(n, "candidature", "candidatures") : "", q ? CRM_ENT_CATS[crmEntCategorie(d, now)].label : ""]),
+      side: der ? `<span class="kd-li-date">${_crmJourCourt(der)}</span>` : "" }); }).join("");
+  const catHtml = k => { const C = CRM_ENT_CATS[k];
+    return `<button type="button" class="kd-cat kd-cat-ent-${k}${k === cat && !q ? " on" : ""}" aria-pressed="${k === cat}" title="${_crmEsc(C.sous)}" onclick="entCategorie('${k}')">
+        <span class="kd-carte-point" aria-hidden="true"></span>
+        <span class="kd-cat-txt"><span class="kd-cat-nom">${C.label}</span></span>
+        <span class="kd-carte-n">${parCat[k].length}</span></button>`; };
+  const titre = q ? "Recherche dans toutes les entreprises" : CRM_ENT_CATS[cat].label;
   const garde = _tdbGarderDefilement(root);
+  const ficheAvant = window._tdbFicheAffichee;
+  window._tdbFicheAffichee = sel;
+  const choisi = sel ? { src: "dossier", id: sel, dossier: sel.slice(2) } : null;
   root.innerHTML = `
-    <div class="kd-tdb-tete kd-liste-tete">
-      <input id="kd-ent-q" class="crm-search kd-liste-q" type="search" autocomplete="off"
-             aria-label="Rechercher dans toutes les entreprises" placeholder="🔎 Toutes les entreprises : nom, commune, historique…" value="${_crmEsc(window._entQuery)}"
-             oninput="entSetQuery(this.value)">
-      <div class="kd-periodes" role="group" aria-label="Filtre">
-        ${pill(window._entFiltre === "vivant", "entSetFiltre('vivant')", `🔄 En cours (${nbVivants})`)}
-        ${pill(window._entFiltre === "all", "entSetFiltre('all')", `Toutes (${reels.length})`)}
-      </div>
-    </div>
-    <div class="kd-tdb kd-tdb-une">
-      <section class="kd-carte kd-carte-liste ouverte" aria-label="Entreprises">
-        ${liste.length ? _kdTriBarre("entreprises", COLS) : ""}
-        <div class="kd-carte-corps" id="kd-corps-ent">
-          ${liste.length ? triee.slice(0, 400).map(ligne).join("") : _crmListeVide(reels.length, !!q,
-              "entreprise", "entreprises", "window._entQuery='';entSetFiltre('all')")}
-        </div>
+    <div class="kd-tdb-tete">${crmPeriodeHtml("ent", now)}<button type="button" class="btn btn-primary" onclick="crmCompanyForm(null)">＋ Entreprise</button></div>
+    <div class="kd-tdb kd-tdb3${choisi && _tdbMobile() ? " kd-fiche-ouverte" : ""}">
+      <nav class="kd-tdb-cats" aria-label="Catégories d'entreprises">
+        <div class="kd-cat-groupe">🏢 Entreprises</div>
+        ${Object.keys(CRM_ENT_CATS).map(catHtml).join("")}
+      </nav>
+      <section class="kd-tdb-col2 kd-cat-ent-${cat}" aria-label="${_crmEsc(titre)}">
+        <h2 class="kd-tdb-col2-tete"><span class="kd-carte-point" aria-hidden="true"></span>${_crmEsc(titre)}<span class="kd-carte-n">${base.length}</span></h2>
+        <input id="kd-ent-q" class="crm-search kd-col2-q" type="search" autocomplete="off" aria-label="Rechercher une entreprise"
+               placeholder="🔎 Nom, commune, historique…" value="${_crmEsc(window._tdbQuery || "")}" oninput="tdbRecherche(this.value)">
+        ${liste.length ? _kdTriBarre("entreprises", COLS, true) : ""}
+        <div class="kd-tdb-liste" id="kd-ent-liste">${lignes || `<p class="kd-act-aucune">${q ? "Aucune entreprise trouvée." : "Aucune entreprise dans cette catégorie."}</p>`}</div>
       </section>
+      <section class="kd-tdb-fiche" id="kd-tdb-fiche" aria-label="Fiche entreprise">${_tdbFiche(choisi)}</section>
     </div>`;
   _tdbRendreDefilement(root, garde);
+  const f = document.getElementById("kd-tdb-fiche");
+  if (f && ficheAvant !== sel) f.scrollTop = 0;
+  if (window._tdbCarte && choisi && !window._tdbEvt) _tdbRemplirCarte();
 }
 
 // ── Fiche entreprise : bloc statut de la candidature ─────────
-function _simpleBlocStatut(d, cand) {
-  const k = _crmEsc(d.key);
-  if (!_crmDossierReel(d)) return "";
-  // 1.44 : sur la fiche d'une candidature, le statut est celui de CETTE candidature.
-  const c = cand || d.candidature, st = c ? c.candStatut : null, kc = cand ? `,'${_crmEsc(cand.id)}'` : "";
-  if (!c) {
-    return `<div class="kd-fiche-statut">
-      <span class="crm-muted">Pas encore de candidature enregistrée.</span>
-      <button class="btn btn-ghost btn-sm" onclick="crmEchangeForm('${k}', null, {canal:'candidature'})">＋ Candidature</button>
-    </div>`;
-  }
-  const ST = _simpleStatuts();
-  const boutons = [
-    ["reponse", "📩 Réponse reçue"], ["entretien", "🤝 Entretien prévu"], ["refus", "❌ Refus"],
-    ["sans_suite", "📁 Sans suite"], ["embauche", "🎉 Embauché"],
-  ].filter(([s]) => s !== st);
-  return `<div class="kd-fiche-statut">
-    <div><span class="kd-field">Candidature</span><span class="kd-field">${_crmJour(c.date)}</span><span class="kd-field">${_simplePill(st)}</span></div>
-    <div class="kd-fiche-btns">
-      ${boutons.map(([s, lab]) => `<button class="btn btn-ghost btn-sm" title="${ST[s] ? ST[s].label : s}"
-          onclick="crmCandStatut('${k}','${s}'${kc})">${lab}</button>`).join("")}
-    </div>
-  </div>`;
+// Change le statut de la candidature d'un dossier.
+function crmRelancer(candId) {
+  const c = _crmGet(candId);
+  if (!c || c.legacy || crmTdbEtape(c) !== "attente") return;
+  crmActionForm(c.dossier, null, { candidature: c.id, titre: "Relancer la candidature", company: c.company });
 }
 
-// Change le statut de la candidature d'un dossier.
+async function crmRouvrirAction(id) {
+  const it = _crmGet(id);
+  if (!it || it.src !== "task" || it.legacy) return;
+  try { await updateTask(_crmRawId(id), { status: "todo" }); await crmRefresh(); }
+  catch (e) { showToast("Impossible de rouvrir cette action. Réessayez.", "error"); }
+}
+
+async function crmAnnulerRdv(id) {
+  const it = _crmGet(id);
+  if (!it || it.legacy || it.src !== "appt" || it.canal === "candidature") return;
+  try { await updateAppointment(_crmRawId(id), { status: "cancelled" }); await crmRefresh(); }
+  catch (e) { showToast("Impossible d’annuler ce rendez-vous. Réessayez.", "error"); }
+}
+
 async function crmCandStatut(dossierKey, statut, candId) {
   const S = window._crm;
   const d = S && S.dossierByKey.get(dossierKey);
@@ -3535,6 +4029,10 @@ async function crmCandStatut(dossierKey, statut, candId) {
   const res = { refus: "negatif", reponse: "positif", entretien: "positif", embauche: "positif" }[statut];
   try {
     const champs = { cand_status: statut };
+    if (["reponse", "refus"].includes(statut)) {
+      champs.cand_issue = statut === "refus" ? "refus" : "positive";
+      champs.cand_issue_at = new Date().toISOString();
+    }
     if (res) champs.result = res;
     await updateAppointment(_crmRawId(cible.id), champs);
     const m = _simpleStatuts()[statut];
@@ -3544,7 +4042,7 @@ async function crmCandStatut(dossierKey, statut, candId) {
       // Proposer tout de suite de noter la date de l'entretien.
       crmEchangeForm(dossierKey, null, { canal: "entretien", date: _crmPlusJours(1).toISOString(), candidature: cible.id });
     } else _crmRouvrirFiche();
-  } catch (e) { showToast("Échec : " + (e.message || e), "error"); }
+  } catch (e) { showToast("La modification a échoué. Réessayez.", "error"); }
 }
 
 // ── ⚙️ Réglages ───────────────────────────────────────────────
@@ -3571,9 +4069,6 @@ async function renderReglages(userId) {
         <label class="kd-essai"><input type="checkbox" id="kd-csv-essai" checked> Essai d'abord (n'écrit rien, montre ce qui serait fait)</label>
         <div><button class="btn btn-primary" id="kd-csv-go" onclick="reglagesImporterCSV()">Importer</button></div>
         <div id="kd-csv-bilan"></div>
-        <details class="kd-details"><summary>Inscrire un envoi en ligne de commande</summary>
-          <pre>node scripts/inscrire_envoi.mjs --nom "Agence Exemple" --commune "Sète" --email contact@exemple.fr --poste "Assistant administratif" --date 2026-12-08T10:15 --id-message &lt;id Gmail&gt; --lot 1</pre>
-        </details>
       </div>
 
       <div class="card">
@@ -3633,7 +4128,7 @@ async function reglagesSauvegarde() {
     a.download = "knockin-sauvegarde-" + _crmDateInput(new Date()) + ".json";
     document.body.appendChild(a); a.click(); a.remove();
     showToast("Sauvegarde téléchargée");
-  } catch (e) { showToast("Échec : " + (e.message || e), "error"); }
+  } catch (e) { showToast("La modification a échoué. Réessayez.", "error"); }
   finally { btn.disabled = false; btn.textContent = "Télécharger une sauvegarde"; }
 }
 
@@ -3767,7 +4262,8 @@ function crmBilan(items, periode = "semaine", now = new Date(), plage = null, te
   // Une ligne par dossier (la plus récente) : entreprises contactées, entretiens.
   const parDossier = l => { const m = new Map(); l.slice().sort((a, b) => (b.date || 0) - (a.date || 0)).forEach(it => { const k = reel(it) ? it.dossier : it.id; if (!m.has(k)) m.set(k, it); }); return [...m.values()]; };
 
-  const cands = items.filter(it => it.src === "appt" && it.canal === "candidature" && dans(it.date));
+  const chiffres = crmChiffresPeriode(items, periode, now, plage);
+  const cands = chiffres.candidatures;
   const D = C ? C.decompte(cands.map(c => c.issue || "en_attente")) : { n: {}, total: cands.length, humaines: 0, arrivees: cands.length, taux: 0 };
 
   const echangesBruts = [], rdvBruts = [], ft = { conseiller: [], atelier: [], formation: [] };
@@ -3784,7 +4280,7 @@ function crmBilan(items, periode = "semaine", now = new Date(), plage = null, te
   const rdv = rdvBruts;
   const ftTout = ft.conseiller.concat(ft.atelier, ft.formation);
   const entreprises = parDossier(cands.concat(echanges, rdv).filter(reel));
-  const entretiens = parDossier(rdv);
+  const entretiens = chiffres.entretiens;
   const demarches = cands.concat(echanges, rdv, ftTout);
 
   // Temps estimés : démarches (durée saisie ou forfait), recherche sur le web et projets (table temps_estime).
@@ -3825,6 +4321,9 @@ function crmBilan(items, periode = "semaine", now = new Date(), plage = null, te
   const ghostes = crmSansReponse(items, periode, now, plage);
   listes.ignoree = ghostes.liste.map(r => r.it);
   listes["ignoree-candidatures"] = cands.filter(c => c.issue === "ignoree");
+  // 1.50 : embauches (entonnoir) et candidatures par source (graphique « Où je postule, où ça répond »).
+  listes.embauches = cands.filter(embauche);
+  cands.forEach(c => { const k = "src-" + crmSourceCle(c); (listes[k] = listes[k] || []).push(c); });
   const ghoste = { total: ghostes.liste.length, candidatures: ghostes.candidatures, historiques: ghostes.historiques, autres: ghostes.autres };
 
   const franceTravail = {
@@ -4017,7 +4516,7 @@ function crmDuree(min) {
 const CRM_BILAN_LISTES = {
   candidatures: "Candidatures envoyées", reponses: "Vraies réponses", entreprises: "Entreprises contactées",
   echanges: "Échanges, visites et relances", "rdv-employeur": "Rendez-vous employeur", "ft-actions": "Actions France Travail",
-  entretiens: "Entretiens obtenus", demarches: "Démarches",
+  entretiens: "Entretiens obtenus", demarches: "Démarches", embauches: "Embauches", "ignoree-candidatures": "Candidatures sans réponse",
   "temps-demarches": "Temps · démarches", "temps-web": "Temps · recherche sur le web", "temps-projets": "Temps · projets personnels",
   "temps-total": "Temps de travail estimé",
   "ft-conseiller": "France Travail · rendez-vous conseiller", "ft-atelier": "France Travail · ateliers et prestations",
@@ -4028,43 +4527,28 @@ const CRM_BILAN_LISTES = {
   "perso-demarches": "Démarches personnelles", "perso-entretiens": "Entretiens (démarches personnelles)", "perso-emplois": "Emplois (démarches personnelles)",
 };
 const CRM_FT_LISTES = CRM_BILAN_LISTES;   // nom 1.39, gardé pour les liens existants
+// 1.50 : source d'une candidature (plateforme enregistrée, regroupée ; inconnue → « Autres sites »).
+const CRM_SOURCES = { france_travail: "France Travail", "gmail-campagne": "Campagne par email", indeed: "Indeed", hellowork: "HelloWork",
+  linkedin: "LinkedIn", apec: "Apec", meteojob: "MétéoJob", reseau: "Réseau", autre: "Autres sites" };
+function crmSourceCle(it) {
+  const p = String((it && it.raw && it.raw.platform) || "").toLowerCase().trim();
+  return CRM_SOURCES[p] ? p : "autre";
+}
+
 function crmBilanLibelle(cle) {
   if (CRM_BILAN_LISTES[cle]) return CRM_BILAN_LISTES[cle];
+  if (/^src-/.test(cle) && CRM_SOURCES[cle.slice(4)]) return "Candidatures · " + CRM_SOURCES[cle.slice(4)];
   const I = _crmIssues();
   return I[cle] ? I[cle].label : "";
 }
 window._bilanListe = "";
 function bilanVoirListe(cle) { navigate("bilan/" + cle); }
 // Clic sur une case de la grille des issues : même liste, même période.
-function bilanVoir(issue) { if (issue) bilanVoirListe(issue); else navigate("candidatures"); }
+function bilanVoir(issue) { if (issue) bilanVoirListe(issue); else navigate("aujourdhui?cat=envoyees&periode=tout"); }
 
 async function renderBilan(userId) {
   _simpleActSurveiller();
   if (await _simpleOuvrir(userId, "bilan", "Bilan", "", "")) _simpleRenderBilan();
-}
-
-// Filtres de période du Bilan : les mêmes que le tableau de bord (même choix partagé).
-function _tdbPeriodesHtml(periode, debut, fin, now) {
-  const enPlage = periode === "plage";
-  const bouton = (k, lab) => {
-    const on = periode === k || (k === "plage" && window._tdbPlageOuverte);
-    const texte = k === "plage" && enPlage ? "📅 " + crmPlageLibelle(window._actPlage, now) : k === "plage" ? "📅 " + lab : lab;
-    return `<button class="crm-pill ${on ? "on" : ""}" aria-pressed="${periode === k}"${k === "plage" ? ` aria-haspopup="dialog" aria-expanded="${!!window._tdbPlageOuverte}"` : ""} data-periode="${k}" onclick="homeSetPeriode('${k}')">${_crmEsc(texte)}</button>`;
-  };
-  let plage = "";
-  if (window._tdbPlageOuverte) {
-    const f = new Date(fin); f.setDate(f.getDate() - 1);
-    plage = `<div class="kd-plage-fond" onclick="tdbPlageFermer()"></div>
-      <div class="kd-plage" role="dialog" aria-modal="true" aria-label="Choisir une période" onkeydown="if(event.key==='Escape')tdbPlageFermer();if(event.key==='Enter')tdbPlageAppliquer()">
-        <div class="kd-plage-champs">
-          <label>Du<input type="date" id="kd-plage-debut" value="${_crmIsoJour(debut)}" max="${_crmIsoJour(now)}"></label>
-          <span class="kd-plage-fleche" aria-hidden="true">→</span>
-          <label>Au<input type="date" id="kd-plage-fin" value="${_crmIsoJour(f)}" max="${_crmIsoJour(now)}"></label>
-        </div>
-        <div class="kd-plage-btns"><button type="button" class="btn btn-secondary" onclick="tdbPlageFermer()">Annuler</button><button type="button" class="btn btn-primary" onclick="tdbPlageAppliquer()">Appliquer</button></div>
-      </div>`;
-  }
-  return `<div class="kd-periodes" id="kd-periodes" role="group" aria-label="Période">${CRM_PERIODES.map(([k, lab]) => bouton(k, lab)).join("")}</div>${plage}`;
 }
 
 // Issue en texte simple dans les listes du Bilan (rouge réservé aux refus).
@@ -4079,7 +4563,7 @@ function _simpleRenderBilanListe(cle) {
   const S = window._crm;
   if (!root || !S) return;
   const now = new Date();
-  const B = crmBilan(S.items, window._actPeriode, now, window._actPlage, S.temps);
+  const B = crmBilan(S.items, window._bilanPeriode, now, window._bilanPlage, S.temps);
   const brute = (B.listes[cle] || []).slice().sort((a, b) => (b.date ? b.date.getTime() : 0) - (a.date ? a.date.getTime() : 0));
   const avecDuree = /^temps-/.test(cle);
   const COLS = [
@@ -4106,7 +4590,7 @@ function _simpleRenderBilanListe(cle) {
   const total = avecDuree ? `<p class="kd-bl-total-liste">${_crmEsc(crmBilanLibelle(cle))} : <b>${crmDuree(brute.reduce((n, it) => n + (it.minutes || 0), 0))}</b></p>` : "";
   const garde = _tdbGarderDefilement(root);
   root.innerHTML = `
-    <div class="kd-tdb-tete">${_tdbPeriodesHtml(B.periode, B.debut, B.fin, now)}</div>
+    <div class="kd-tdb-tete">${crmPeriodeHtml("bilan", now)}</div>
     <div class="kd-tdb kd-tdb-une">
       <section class="kd-carte kd-carte-liste ouverte" aria-label="${_crmEsc(crmBilanLibelle(cle))}">
         ${total}
@@ -4119,106 +4603,243 @@ function _simpleRenderBilanListe(cle) {
   _tdbRendreDefilement(root, garde);
 }
 
-// 1.40 : Bilan sobre — une couleur neutre, une couleur d'accent (rouge réservé aux refus), aucun texte sous les chiffres,
-// chaque chiffre ouvre la liste de ce qu'il compte (même période).
+// 1.50 : Bilan en indicateurs et graphiques (maquette validée : captures-proposition/maquette-1.50.html).
+// Tout chiffre et toute barre ouvre sa liste (même période) ; une barre du graphique ouvre sa période.
+const CRM_BILAN_GROUPES = ["Réponse d'une personne", "Pas de vraie réponse", "En attente (moins de 30 j)"];
+function _bilanGroupe(issue) {
+  const k = issue || "en_attente";
+  return ["positive", "refus", "redirection"].includes(k) ? 0 : k === "en_attente" ? 2 : 1;
+}
+
+// Tranches du graphique : par jour jusqu'à 31 jours, sinon par mois (depuis la première candidature pour « Tout »).
+function crmBilanTranches(cands, debut, fin) {
+  const t = [];
+  const avecDate = cands.filter(c => c.date);
+  if (Math.round((fin - debut) / 86400000) <= 31) {
+    const court = Math.round((fin - debut) / 86400000) <= 7;
+    for (let d = new Date(debut); d < fin; d = _crmJourPlus(d, 1)) {
+      t.push({ debut: new Date(d), fin: _crmJourPlus(d, 1), n: [0, 0, 0],
+        lab: court ? d.toLocaleDateString("fr-FR", { weekday: "short", day: "numeric" }) : String(d.getDate()),
+        titre: d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" }) });
+    }
+  } else {
+    let start = debut;
+    if (debut.getFullYear() < 2001) {
+      if (!avecDate.length) return t;
+      start = new Date(Math.min(...avecDate.map(c => c.date.getTime())));
+    }
+    const plusieursAns = start.getFullYear() !== _crmJourPlus(fin, -1).getFullYear();
+    for (let d = new Date(start.getFullYear(), start.getMonth(), 1); d < fin; ) {
+      const f = new Date(d.getFullYear(), d.getMonth() + 1, 1);
+      let lab = d.toLocaleDateString("fr-FR", { month: "short" });
+      if (plusieursAns && (d.getMonth() === 0 || !t.length)) lab += " " + String(d.getFullYear()).slice(2);
+      t.push({ debut: d < debut ? new Date(debut) : d, fin: f > fin ? new Date(fin) : f, n: [0, 0, 0], lab,
+        titre: d.toLocaleDateString("fr-FR", { month: "long", year: "numeric" }) });
+      d = f;
+    }
+  }
+  avecDate.forEach(c => { const x = t.find(x => c.date >= x.debut && c.date < x.fin); if (x) x.n[_bilanGroupe(c.issue)]++; });
+  return t;
+}
+
+function _bilanEchelle(m) {
+  if (m <= 4) return 4;
+  const p = Math.pow(10, Math.floor(Math.log10(m / 4)));
+  const pas = [1, 2, 2.5, 5, 10].map(x => x * p).find(x => x * 4 >= m);
+  return pas * 4;
+}
+
+// Barres empilées en HTML (texte à taille fixe quelle que soit la largeur) ; la zone cliquable couvre toute la colonne.
+function _bilanSvgTranches(t) {
+  const max = _bilanEchelle(Math.max(1, ...t.map(x => x.n[0] + x.n[1] + x.n[2])));
+  const pasLab = Math.ceil(t.length / (t.length > 16 ? 9 : 14));
+  const grille = [0, 1, 2, 3, 4].map(i => `<span class="kd-ch-g${i ? "" : " kd-ch-g0"}" style="bottom:${i * 25}%"><em>${Math.round(max / 4 * i)}</em></span>`).join("");
+  const cols = t.map((x, i) => {
+    const tot = x.n[0] + x.n[1] + x.n[2];
+    const segs = x.n.map((v, j) => v ? `<i class="kd-ch-f${j + 1}" style="height:${(v / max * 100).toFixed(2)}%"></i>` : "").join("");
+    return `<button type="button" class="kd-ch-col" aria-label="${_crmEsc(x.titre)} : ${tot} candidature${tot > 1 ? "s" : ""}" onclick="bilanTranche(${i})"
+        onpointermove="bilanTip(event,${i})" onfocus="bilanTip(event,${i})" onpointerleave="bilanTipCacher()" onblur="bilanTipCacher()">
+        <span class="kd-ch-pile">${tot && t.length <= 24 ? `<b style="bottom:${(tot / max * 100).toFixed(2)}%">${tot}</b>` : ""}${segs}</span>
+        <span class="kd-ch-x">${i % pasLab === 0 ? _crmEsc(x.lab) : ""}</span></button>`;
+  }).join("");
+  return `<div class="kd-ch" role="group" aria-label="Candidatures envoyées par ${t.length && t[0].fin - t[0].debut <= 86400000 ? "jour" : "mois"}">
+      <div class="kd-ch-plot">${grille}<div class="kd-ch-cols">${cols}</div></div></div>`;
+}
+
+window._bilanTranches = [];
+function bilanTip(e, i) {
+  const x = window._bilanTranches[i];
+  if (!x || typeof document === "undefined") return;
+  let tip = document.getElementById("kd-tip");
+  if (!tip) { tip = document.createElement("div"); tip.id = "kd-tip"; tip.className = "kd-tip"; document.body.appendChild(tip); }
+  const tot = x.n[0] + x.n[1] + x.n[2];
+  tip.innerHTML = `<b>${tot}</b> candidature${tot > 1 ? "s" : ""} · ${_crmEsc(x.titre)}`
+    + x.n.map((v, j) => `<br><span class="kd-tip-cle kd-ch-f${j + 1}"></span>${v} ${_crmEsc(CRM_BILAN_GROUPES[j].toLowerCase())}`).join("");
+  let px = e.clientX, py = e.clientY;
+  if (px === undefined && e.target && e.target.getBoundingClientRect) { const r = e.target.getBoundingClientRect(); px = r.left + r.width / 2; py = r.top + 20; }
+  tip.style.display = "block";
+  tip.style.left = Math.max(8, Math.min(px + 12, window.innerWidth - tip.offsetWidth - 8)) + "px";
+  tip.style.top = (py + 14) + "px";
+}
+function bilanTipCacher() { const t = typeof document !== "undefined" && document.getElementById("kd-tip"); if (t) t.style.display = "none"; }
+// Clic sur une barre : la période devient ce jour ou ce mois.
+function bilanTranche(i) {
+  const x = window._bilanTranches[i];
+  if (!x) return;
+  bilanTipCacher();
+  const r = _crmPeriodeNommee(_crmPlageDe(x.debut, x.fin), new Date());
+  _perPoser("bilan", r.periode, r.plage);
+}
+
+// Export local uniquement : aucun changement dans la base.
+function crmCandidaturesCSV(cands) {
+  const cellule = v => {
+    let t = String(v == null ? "" : v);
+    if (/^[\s]*[=+@-]/.test(t)) t = "'" + t;
+    return '"' + t.replace(/"/g, '""') + '"';
+  };
+  const rows = [["Date", "Entreprise", "Poste", "Source", "Réponse", "Lien"]];
+  cands.forEach(i => rows.push([i.date ? _crmIsoJour(i.date) : "", i.company, _simplePoste(i, i.company),
+    CRM_SOURCES[crmSourceCle(i)] || "Autre", (_crmIssues()[i.issue] || {}).label || "Sans réponse", (i.raw || {}).job_url || ""]));
+  return "\uFEFF" + rows.map(r => r.map(cellule).join(";")).join("\r\n");
+}
+function crmExporterCandidatures() {
+  const S = window._crm;
+  if (!S) return;
+  const B = crmBilan(S.items, window._bilanPeriode, new Date(), window._bilanPlage, S.temps);
+  const url = URL.createObjectURL(new Blob([crmCandidaturesCSV(B.cands)], { type: "text/csv;charset=utf-8" }));
+  const a = document.createElement("a"); a.href = url;
+  a.download = "candidatures-" + _crmIsoJour(new Date()) + ".csv";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function crmRecapMensuel(B) {
+  const mois = new Map();
+  B.listes.demarches.forEach(i => {
+    const d = _crmActDate(i); if (!d) return;
+    const key = _crmIsoJour(d).slice(0, 7);
+    if (!mois.has(key)) mois.set(key, { key, date: d, candidatures: 0, echanges: 0, entretiens: 0, ft: 0 });
+    const m = mois.get(key);
+    if (i.canal === "candidature") m.candidatures++;
+    else if (crmClasseFT(i)) m.ft++;
+    else if (_crmEstEntretienEmployeur(i)) m.entretiens++;
+    else m.echanges++;
+  });
+  return [...mois.values()].sort((a,b) => b.key.localeCompare(a.key));
+}
+
 function _simpleRenderBilan() {
   const root = document.getElementById("simple-root");
   const S = window._crm;
   if (!root || !S) return;
   if (window._bilanListe && crmBilanLibelle(window._bilanListe)) return _simpleRenderBilanListe(window._bilanListe);
   const now = new Date();
-  const B = crmBilan(S.items, window._actPeriode, now, window._actPlage, S.temps);
-  const I = _crmIssues(), D = B.decompte, E = B.efforts, R = B.resultats, F = B.franceTravail, T = B.temps, L = B.listes;
+  const B = crmBilan(S.items, window._bilanPeriode, now, window._bilanPlage, S.temps);
+  const D = B.decompte, R = B.resultats, F = B.franceTravail, T = B.temps, L = B.listes;
+  const esc = _crmEsc;
   const n = k => (L[k] || []).length;
-  const pct = D.arrivees ? Math.round(D.taux * 100) : 0;
-  const pl = (x, un, plusieurs) => x > 1 ? plusieurs : un;
+  const pct = x => Math.round(x * 100);
+  const taux = D.arrivees ? pct(D.taux) : 0;
+  const prec = crmPeriodePrecedente(B.periode, window._bilanPlage, now);
+  const P = prec ? crmBilan(S.items, "plage", now, prec.plage, S.temps) : null;
 
-  // Un chiffre = un bouton vers sa liste ; inactif quand la liste est vide.
-  const tuile = (valeur, texte, cle) => `<button type="button" class="kd-bl-tuile" onclick="bilanVoirListe('${cle}')"${n(cle) ? "" : " disabled"}><b>${valeur}</b><span>${texte}</span></button>`;
-  // 1.42 : la case Ghosté compte toutes les démarches ghostées (comme le tableau de bord) ; détail et historiques en info-bulle.
-  const G = B.ghoste || { total: 0, candidatures: 0, historiques: 0, autres: 0 };
-  const titreCase = k => k !== "ignoree" ? I[k].desc : [I[k].desc, _crmPl(G.candidatures, "candidature", "candidatures") + (G.historiques ? " (dont " + G.historiques + (G.historiques > 1 ? " historiques)" : " historique)") : ""), G.autres ? _crmPl(G.autres, "relance, message ou appel", "relances, messages ou appels") : ""].filter(Boolean).join(" · ");
-  const carte = k => `<button type="button" class="kd-bl-case${k === "refus" ? " kd-bl-refus" : ""}" onclick="bilanVoir('${k}')"${n(k) ? "" : " disabled"}${titreCase(k) ? ` title="${_crmEsc(titreCase(k))}"` : ""}>
-      <span class="kd-bl-case-n">${n(k)}</span><span class="kd-bl-case-t">${_crmEsc(I[k].label)}</span></button>`;
-  const ligne = (valeur, texte, cle, cls) => `<li${cls ? ` class="${cls}"` : ""}><button type="button" class="kd-bl-lien" onclick="bilanVoirListe('${cle}')"${n(cle) ? "" : " disabled"}><b>${valeur}</b><span>${texte}</span></button></li>`;
-  const lien = (texte, cle) => n(cle) ? `<button type="button" class="kd-bl-lien-txt" onclick="bilanVoirListe('${cle}')">${_crmEsc(texte)}</button>` : _crmEsc(texte);
-  const webLib = "recherche sur le web" + (T.webTout ? " (estimée)" : T.webEstime ? " (en partie estimée)" : "");
+  // ── Chiffres clés ──
+  const ecart = (v, ref, unite, texteRef) => {
+    if (!P) return "";
+    if (unite === "pts") {
+      const d = v - ref;
+      return `<b class="${d > 0 ? "kd-up" : d < 0 ? "kd-down" : ""}">${d > 0 ? "▲ " : d < 0 ? "▼ " : "= "}${Math.abs(d)} pt${Math.abs(d) > 1 ? "s" : ""}</b> vs ${esc(prec.libelle)} (${texteRef})`;
+    }
+    if (!ref) return v ? `aucune sur ${esc(prec.libelle)}` : "";
+    const d = Math.round((v - ref) / ref * 100);
+    return `<b class="${d > 0 ? "kd-up" : d < 0 ? "kd-down" : ""}">${d > 0 ? "▲ " : d < 0 ? "▼ " : "= "}${Math.abs(d)} %</b> vs ${esc(prec.libelle)} (${texteRef})`;
+  };
+  const jours = Math.max(1, Math.round((B.fin - (B.periode === "tout" && B.cands.length ? Math.min(...B.cands.filter(c => c.date).map(c => c.date.getTime())) : B.debut)) / 86400000));
+  const heures = Math.round(T.demarches / 60);
+  const kpi = (lab, val, unite, sous, cle, titre) => `<button type="button" class="kd-kpi" onclick="bilanVoirListe('${cle}')"${n(cle) ? "" : " disabled"}${titre ? ` title="${esc(titre)}"` : ""}>
+      <span class="kd-kpi-lab">${lab}</span><span class="kd-kpi-val">${val}${unite ? `<small>${unite}</small>` : ""}</span><span class="kd-kpi-sous">${sous || "&nbsp;"}</span></button>`;
+  const tauxP = P && P.decompte.arrivees ? pct(P.decompte.taux) : 0;
+  const kpis = `<div class="kd-kpis">
+      ${kpi("Candidatures envoyées", D.total, "", ecart(D.total, P ? P.decompte.total : 0, "", P ? P.decompte.total : 0), "candidatures")}
+      ${kpi("Taux de vraie réponse", taux, "%", P && P.decompte.arrivees ? ecart(taux, tauxP, "pts", tauxP + " %") : "", "reponses")}
+      ${kpi("Entretiens obtenus", R.entretiens, "", esc(crmBilanRatio(B)), "entretiens", CRM_DEF_DEMARCHE)}
+      ${kpi("Temps de démarches", heures, "h", jours >= 14 ? "≈ " + Math.round(heures / (jours / 7)) + " h par semaine" : "", "temps-demarches")}
+    </div>`;
+
+  // ── Graphiques ──
+  const t = crmBilanTranches(B.cands, B.debut, B.fin);
+  window._bilanTranches = t;
+  const parJour = t.length && t[0].fin - t[0].debut <= 86400000;
+  const leg = CRM_BILAN_GROUPES.map((x, j) => `<span><i class="kd-ch-f${j + 1}"></i>${esc(x)}</span>`).join("");
+  const barre = (label, v, max, cle, droite) => `<button type="button" class="kd-hb" onclick="bilanVoirListe('${cle}')"${v ? "" : " disabled"}>
+      <span class="kd-hb-n">${esc(label)}</span><span class="kd-hb-bar"><i style="width:${max ? Math.max(v / max * 100, v ? 1.5 : 0).toFixed(1) : 0}%"></i></span><span class="kd-hb-v">${droite === undefined ? v : droite}</span></button>`;
+  const total = D.total;
+  const pc = (v, base = total) => base ? crmPourcentage(v, base) + " %" : "";
+  const entonnoir = [["Envoyées", total, "candidatures"], ["Réponse", n("reponses"), "reponses"], ["Entretien", R.entretiens, "entretiens"], ["Embauche", n("embauches"), "embauches"]]
+    .map(([l, v, k]) => barre(l, v, total, k, `${v}<small>${pc(v, k === "reponses" ? D.arrivees : total)}</small>`)).join("");
+  const I = _crmIssues();
+  const issues = [["en_attente", "En attente"], ["ignoree-candidatures", "Sans réponse depuis plus de 30 jours"], ["refus", I.refus.label], ["accuse_auto", I.accuse_auto.label],
+    ["positive", I.positive.label], ["redirection", I.redirection.label], ["non_delivree", I.non_delivree.label]]
+    .map(([k, l]) => [k, l, n(k)]).sort((a, b) => b[2] - a[2]);
+  const maxIss = Math.max(1, ...issues.map(x => x[2]));
+  const sources = Object.keys(CRM_SOURCES).map(k => [k, n("src-" + k)]).filter(x => x[1]).sort((a, b) => b[1] - a[1]);
+  const maxSrc = Math.max(1, ...sources.map(x => x[1]));
+  const humaines = k => (L["src-" + k] || []).filter(c => ["positive", "refus", "redirection"].includes(c.issue)).length;
+  const temps = [["Démarches", T.demarches, "temps-demarches"], ["Recherche sur le web" + (T.webTout ? " (estimée)" : T.webEstime ? " (en partie estimée)" : ""), T.web, "temps-web"], ["Projets personnels", T.projets, "temps-projets"]];
+  const maxT = Math.max(1, ...temps.map(x => x[1]));
+  const lien = (texte, cle) => n(cle) ? `<button type="button" class="kd-bl-lien-txt" onclick="bilanVoirListe('${cle}')">${esc(texte)}</button>` : esc(texte);
+  const vide = `<p class="kd-act-aucune">Aucune candidature sur la période.</p>`;
 
   const garde = _tdbGarderDefilement(root);
   root.innerHTML = `
-    <div class="kd-tdb-tete">${_tdbPeriodesHtml(B.periode, B.debut, B.fin, now)}</div>
+    <div class="kd-tdb-tete">${crmPeriodeHtml("bilan", now)}</div>
     <div class="kd-tdb kd-tdb-une">
-      <div class="kd-bl" id="kd-bl">
-        <div class="kd-bl-tuiles">
-          ${tuile(D.total, pl(D.total, "candidature envoyée", "candidatures envoyées"), "candidatures")}
-          ${tuile(D.humaines, pl(D.humaines, "vraie réponse", "vraies réponses"), "reponses")}
-          ${tuile(pct + " %", "taux de vraie réponse", "reponses")}
-        </div>
-        ${D.total ? `
-        <div class="kd-bl-groupe"><h2>Une personne a répondu</h2><div class="kd-bl-cases">${["positive", "refus", "redirection"].map(carte).join("")}</div></div>
-        <div class="kd-bl-groupe"><h2>Pas de vraie réponse</h2><div class="kd-bl-cases">${["accuse_auto", "en_attente", "ignoree", "non_delivree"].map(carte).join("")}</div></div>`
-        : `<p class="kd-act-aucune">Aucune candidature sur la période</p>`}
-        <div class="kd-bl-face">
-          <section class="kd-carte kd-bl-efforts">
-            <h2>Efforts</h2>
-            <ul class="kd-bl-liste">
-              ${ligne(E.candidatures, pl(E.candidatures, "candidature envoyée", "candidatures envoyées"), "candidatures")}
-              ${ligne(E.entreprises, pl(E.entreprises, "entreprise contactée", "entreprises contactées"), "entreprises")}
-              ${ligne(E.echanges, "échanges, visites et relances", "echanges")}
-              ${ligne(E.rdv, "rendez-vous employeur", "rdv-employeur")}
-              ${ligne(E.ft.total, pl(E.ft.total, "action France Travail", "actions France Travail"), "ft-actions")}
-            </ul>
-            <h3>Temps de travail estimé</h3>
-            <ul class="kd-bl-liste">
-              ${ligne(crmDuree(T.demarches), "démarches", "temps-demarches")}
-              ${ligne(crmDuree(T.web), webLib, "temps-web")}
-              ${ligne(crmDuree(T.projets), "projets personnels", "temps-projets")}
-              ${ligne(crmDuree(T.total), "au total", "temps-total", "kd-bl-total")}
-            </ul>
+      <div class="kd-bl kd-bl150" id="kd-bl">
+        ${kpis}
+        <div><button class="btn btn-secondary" onclick="crmExporterCandidatures()">Exporter les candidatures (CSV)</button></div>
+        <details class="kd-bc"><summary>Récapitulatif mensuel pour France Travail</summary>
+          ${crmRecapMensuel(B).map(m => `<p><strong>${esc(m.date.toLocaleDateString("fr-FR", {month:"long", year:"numeric"}))}</strong> · ${_crmPl(m.candidatures, "candidature", "candidatures")} · ${_crmPl(m.echanges, "échange", "échanges")} · ${_crmPl(m.entretiens, "entretien", "entretiens")} · ${m.ft} rendez-vous et ateliers France Travail</p>`).join("") || `<p>Aucune démarche sur la période.</p>`}
+        </details>
+        <div class="kd-bc-grille kd-bc-large">
+          <section class="kd-bc">
+            <h2>Candidatures envoyées par ${parJour ? "jour" : "mois"}</h2>
+            <p class="kd-bc-st">Et ce qu'elles sont devenues</p>
+            ${total ? `<div class="kd-leg">${leg}</div>${_bilanSvgTranches(t)}` : vide}
           </section>
-          <section class="kd-carte kd-bl-resultats">
-            <h2>Résultats</h2>
-            <ul class="kd-bl-liste">
-              ${ligne(R.entretiens, pl(R.entretiens, "entretien obtenu", "entretiens obtenus"), "entretiens")}
-            </ul>
-            <p class="kd-bl-ratio">${lien(crmBilanRatio(B), "demarches")}
-              <button type="button" class="kd-bl-info" aria-expanded="false" aria-controls="kd-bl-def" title="${_crmEsc(CRM_DEF_DEMARCHE)}"
-                      onclick="const d=document.getElementById('kd-bl-def');d.hidden=!d.hidden;this.setAttribute('aria-expanded',String(!d.hidden))">?<span class="sr-only"> Ce qui compte comme une démarche</span></button></p>
-            <p class="kd-bl-def" id="kd-bl-def" hidden>${_crmEsc(CRM_DEF_DEMARCHE)}</p>
+          <section class="kd-bc">
+            <h2>Du CV à l'embauche</h2>
+            <p class="kd-bc-st">Combien passent chaque étape</p>
+            ${total ? `<div class="kd-hbs kd-hbs-pc">${entonnoir}</div>` : vide}
           </section>
         </div>
-        <section class="kd-carte kd-bl-ft" aria-labelledby="kd-bl-ft-t">
-          <h2 id="kd-bl-ft-t">France Travail : effort demandé, résultat obtenu</h2>
-          <div class="kd-bl-face">
-            <div class="kd-bl-efforts">
-              <h3>Demandé par France Travail</h3>
-              <ul class="kd-bl-liste">
-                ${ligne(F.conseiller, "rendez-vous et échanges conseiller", "ft-conseiller")}
-                ${ligne(F.atelier, "ateliers et prestations", "ft-atelier")}
-                ${ligne("≈ " + F.heures + " h", "de rendez-vous et d'ateliers", "ft-impose")}
-                ${ligne(F.formation, "formations, forums et salons", "ft-formation")}
-              </ul>
+        <div class="kd-bc-grille">
+          <section class="kd-bc">
+            <h2>Ce que sont devenues mes candidatures</h2>
+            <p class="kd-bc-st">${_crmPl(total, "candidature", "candidatures")} de la période</p>
+            ${total ? `<div class="kd-hbs">${issues.map(([k, l, v]) => barre(l, v, maxIss, k)).join("")}</div>` : vide}
+          </section>
+          <section class="kd-bc">
+            <h2>Où je postule, où ça répond</h2>
+            <p class="kd-bc-st">Par source · taux de vraie réponse à droite</p>
+            ${sources.length ? `<div class="kd-hbs kd-hbs-pc">${sources.map(([k, v]) => barre(CRM_SOURCES[k], v, maxSrc, "src-" + k, `${v}<small>${Math.round(humaines(k) / v * 100)} % de réponse</small>`)).join("")}</div>` : vide}
+          </section>
+        </div>
+        <div class="kd-bc-grille">
+          <section class="kd-bc">
+            <h2>Où va mon temps</h2>
+            <p class="kd-bc-st">Heures estimées sur la période</p>
+            <div class="kd-hbs">${temps.map(([l, m, k]) => barre(l, m, maxT, k, crmDuree(m))).join("")}</div>
+          </section>
+          <section class="kd-bc">
+            <h2>France Travail ou démarches personnelles ?</h2>
+            <p class="kd-bc-st">Ce qui a mené à un entretien</p>
+            <div class="kd-cmp">
+              <div><span>Rendez-vous et ateliers France Travail</span><b>${lien(String(F.impose), "ft-impose")} → ${lien(String(F.entretiens), "ft-entretiens")}</b><span>${F.entretiens > 1 ? "entretiens" : "entretien"}</span></div>
+              <div><span>Mes démarches personnelles</span><b>${lien(String(F.perso.demarches), "perso-demarches")} → ${lien(String(F.perso.entretiens), "perso-entretiens")}</b><span>${F.perso.entretiens > 1 ? "entretiens" : "entretien"}</span></div>
             </div>
-            <div class="kd-bl-resultats">
-              <h3>Apporté par France Travail</h3>
-              <ul class="kd-bl-liste">
-                ${ligne(F.offres, pl(F.offres, "offre proposée par le conseiller", "offres proposées par le conseiller"), "ft-offres")}
-                ${ligne(F.candidatures, pl(F.candidatures, "candidature sur ces offres", "candidatures sur ces offres"), "ft-candidatures")}
-                ${ligne(F.reponses, pl(F.reponses, "réponse obtenue", "réponses obtenues"), "ft-reponses")}
-                ${ligne(F.entretiens, pl(F.entretiens, "entretien obtenu", "entretiens obtenus"), "ft-entretiens")}
-                ${ligne(F.emplois, pl(F.emplois, "emploi retrouvé", "emplois retrouvés"), "ft-emplois")}
-              </ul>
-            </div>
-          </div>
-          <div class="kd-bl-ratios">
-            <p class="kd-bl-ratio"><small>France Travail</small>${lien(_crmPl(F.impose, "rendez-vous ou atelier", "rendez-vous et ateliers"), "ft-impose")}
-              → ${lien(_crmPl(F.entretiens, "entretien", "entretiens"), "ft-entretiens")}${F.emplois ? ", " + lien(_crmPl(F.emplois, "emploi", "emplois"), "ft-emplois") : ""}</p>
-            <p class="kd-bl-ratio"><small>Vos démarches</small>${lien(_crmPl(F.perso.demarches, "démarche personnelle", "démarches personnelles"), "perso-demarches")}
-              → ${lien(_crmPl(F.perso.entretiens, "entretien", "entretiens"), "perso-entretiens")}${F.perso.emplois ? ", " + lien(_crmPl(F.perso.emplois, "emploi", "emplois"), "perso-emplois") : ""}</p>
-          </div>
-          <p class="kd-bl-site">Site France Travail : ${lien(_crmPl(F.site.candidatures, "candidature", "candidatures"), "ft-site")}
-            → ${lien(_crmPl(F.site.reponses, "réponse", "réponses"), "ft-site-reponses")}, ${lien(_crmPl(F.site.entretiens, "entretien", "entretiens"), "ft-site-entretiens")}</p>
-        </section>
+            <p class="kd-bc-st kd-cmp-pied">Offres proposées par le conseiller : ${lien(String(F.offres), "ft-offres")} → ${lien(_crmPl(F.candidatures, "candidature", "candidatures"), "ft-candidatures")} → ${lien(_crmPl(F.reponses, "réponse", "réponses"), "ft-reponses")}.</p>
+          </section>
+        </div>
       </div>
     </div>`;
   _tdbRendreDefilement(root, garde);

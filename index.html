@@ -6,7 +6,7 @@
   <title>Knockin ever Door</title>
   <meta name="description" content="Application de gestion de recherche d'emploi">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚪</text></svg>">
-  <link rel="stylesheet" href="assets/css/style.css?v=1.45.0">
+  <link rel="stylesheet" href="assets/css/style.css?v=1.51.0">
 </head>
 <body>
 
@@ -60,10 +60,9 @@
         <p>Recherche d'emploi</p>
       </div>
 
-      <!-- Menu principal : 4 entrées (v1.25 — version simple). -->
+      <!-- Menu principal : 4 entrées (v1.49 : Tableau de bord = actions + candidatures). -->
       <ul class="nav-menu">
         <li><a class="nav-link active" data-page="aujourdhui" href="#aujourdhui"><span class="nav-icon">🏠</span>Tableau de bord</a></li>
-        <li><a class="nav-link" data-page="candidatures" href="#candidatures"><span class="nav-icon">📨</span>Candidatures</a></li>
         <li><a class="nav-link" data-page="entreprises" href="#entreprises"><span class="nav-icon">🏢</span>Entreprises</a></li>
         <li><a class="nav-link" data-page="bilan" href="#bilan"><span class="nav-icon">📊</span>Bilan</a></li>
         <li><a class="nav-link" data-page="reglages" href="#reglages"><span class="nav-icon">⚙️</span>Réglages</a></li>
@@ -141,7 +140,7 @@
   <!-- 3. Configuration (à remplir par l'utilisateur) -->
   <!-- ?v= : cache-busting — bumper à chaque release pour forcer le rechargement des scripts -->
   <script src="assets/js/config.js?v=1.45.0"></script>
-  <script src="assets/js/version.js?v=1.45.0"></script>
+  <script src="assets/js/version.js?v=1.51.0"></script>
   <script src="assets/js/job_taxonomy.js?v=1.45.0"></script>
   <script src="assets/js/prospection_taxonomy.js?v=1.45.0"></script>
 
@@ -155,12 +154,12 @@
   <script src="assets/js/pages.js?v=1.45.0"></script>
 
   <!-- CRM simple (v1.18) : écran « Mon suivi » — après pages.js (réutilise showModal/showToast/_syncPush*) -->
-  <script src="assets/js/campagne.js?v=1.45.0"></script>
-  <script src="assets/js/crm.js?v=1.45.0"></script>
+  <script src="assets/js/campagne.js?v=1.51.0"></script>
+  <script src="assets/js/crm.js?v=1.51.0"></script>
 
   <!-- 6. Application principale (routing, auth) — EN DERNIER -->
-  <script src="assets/js/navigation.js?v=1.45.0"></script>
-  <script src="assets/js/app.js?v=1.45.0"></script>
+  <script src="assets/js/navigation.js?v=1.51.0"></script>
+  <script src="assets/js/app.js?v=1.51.0"></script>
 
   <!-- ── Boutons navigation flottants ──────────────────── -->
   <div id="scroll-nav" style="display:none">
