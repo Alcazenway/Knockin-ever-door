@@ -3325,7 +3325,7 @@ body:has(#crm-drawer.open) #fab-add {
 .crm-form label {
   display: block; margin: .9rem 0 .3rem; font-weight: 600; font-size: .88rem; color: var(--text);
 }
-.crm-form input[type="text"], .crm-form input[type="date"],
+.crm-form input[type="text"], .crm-form input[type="url"], .crm-form input[type="date"],
 .crm-form input[type="time"], .crm-form textarea {
   width: 100%; padding: .6rem .75rem; font-size: .95rem; font-family: inherit;
   border: 1px solid var(--border); border-radius: .5rem; background: #fff; color: var(--text);
